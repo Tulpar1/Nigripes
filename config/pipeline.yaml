@@ -1,0 +1,72 @@
+data:
+  include_global_macro: false
+  ohlcv_interval: "5m"
+  benchmark_ticker: "XU100"
+  timezone_default: "Europe/Istanbul"
+
+nlp:
+  embed_model: "BAAI/bge-m3"
+  batch_size: 64
+  checkpoint_every_rows: 25000
+  max_body_chars: 1000
+  pos_prototypes:
+    - "Şirket rekor kar, yüksek ciro büyümesi ve güçlü nakit akışı açıkladı."
+    - "Şirket büyük ölçekli yeni iş ilişkisi ve ihale sözleşmesi imzaladı."
+    - "Yönetim kurulu yüksek oranlı nakit temettü ve bedelsiz sermaye artırımı önerdi."
+    - "Company reported record net profit, strong revenue growth, and margin expansion."
+    - "Company won a major contract and raised full-year earnings guidance."
+  neg_prototypes:
+    - "Şirket zarar açıkladı, ciro düştü ve faaliyet karlılığı sert geriledi."
+    - "Sermaye artırımı, borç yapılandırma, kredi notu indirimi veya idari para cezası açıklandı."
+    - "Üretim durdurma, sözleşme feshi veya olumsuz piyasa beklentisi duyuruldu."
+    - "Company posted a wider net loss, missed revenue estimates, and cut guidance."
+    - "Credit rating downgrade, debt default risk, or regulatory investigation announced."
+
+dedup:
+  dedup_window_hours: 24
+  dedup_cosine_threshold: 0.85
+  max_tickers_per_event: 3
+  preserve_kap_source: true
+
+routing:
+  overnight_regime: "post_open_1005"
+  intraday_start: "10:05"
+  intraday_end: "17:30"
+  eod_cap_time: "17:55"
+  zscore_window_days: 30
+  zscore_min_periods_days: 7
+  warmup_days: 30
+  zscore_eps: 1.0e-6
+  macro_windows_minutes: [60, 240]
+  atr_period: 14
+  vol_anomaly_window: 20
+
+labeling:
+  short_horizon_bars: 3
+  mid_horizon_bars: 24
+  tp_atr_mult: 1.5
+  sl_atr_mult: 1.0
+  min_barrier_pct: 0.008
+  eod_cap_time: "17:55"
+
+training:
+  train_months: 18
+  calib_months: 4
+  test_months: 6
+  step_months: 6
+  embargo_hours: 24
+  inner_cv_splits: 4
+  logreg_c: 0.5
+  pca_components: 12
+  calibration_method: "sigmoid"
+  class_weight: null
+  random_state: 42
+
+backtest:
+  one_way_cost_bps: 25
+  min_confidence_tau: 0.65
+  limit_lock_pct: 0.095
+  allow_short: false
+  max_concurrent_positions: 5
+  pessimistic_same_bar_sl: true
+  min_profit_factor_gate: 1.25
