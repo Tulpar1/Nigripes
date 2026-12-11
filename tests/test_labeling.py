@@ -324,3 +324,46 @@ def test_same_bar_both_barriers_hit_and_missing_bars_dropped():
     assert row["y_short"].dtype == np.int8
     assert row["y_mid"].dtype == np.int8
     assert row["label_end_ts_short"] == pd.Timestamp("2025-01-02 10:15:00", tz="Europe/Istanbul").tz_convert("UTC")
+
+
+def test_lower_barrier_labels_minus_one():
+    mod = _get_labeling_module()
+    cfg = LabelingConfig(
+        short_horizon_bars=3,
+        mid_horizon_bars=12,
+        tp_atr_mult=1.5,
+        sl_atr_mult=1.0,
+        min_barrier_pct=0.008,
+        eod_cap_time="17:55",
+    )
+
+    ohlcv = _make_day_ohlcv(
+        ["2025-01-02"],
+        tickers=("DROPSTK", "XU100"),
+        base_prices={"DROPSTK": 100.0, "XU100": 10000.0},
+    )
+    # Stock drops -1.2% on 10:10 bar (<= -sl_pct = -0.010) while XU100 stays flat -> y_short == -1 and y_mid == -1.
+    _set_bar(ohlcv, "DROPSTK", "2025-01-02 10:10:00", open_=99.8, high=99.9, low=98.8, close=98.8)
+
+    events = pd.DataFrame(
+        [
+            {
+                "news_id": "drop1",
+                "ticker": "DROPSTK",
+                "published_at_utc": pd.Timestamp("2025-01-02 10:02:00", tz="Europe/Istanbul").tz_convert("UTC"),
+                "atr_pct": np.float32(0.01),
+            }
+        ]
+    )
+
+    out = mod.label_multi_horizon(events, ohlcv, channel="intraday", cfg=cfg)
+    assert len(out) == 1
+    row = out.iloc[0]
+    expected_end_ts = pd.Timestamp("2025-01-02 10:15:00", tz="Europe/Istanbul").tz_convert("UTC")
+    assert row["y_short"] == -1
+    assert row["y_mid"] == -1
+    assert row["label_end_ts_short"] == expected_end_ts
+    assert row["label_end_ts_mid"] == expected_end_ts
+    assert row["realized_alpha_short"] == pytest.approx(-0.012, abs=1e-5)
+    assert row["realized_alpha_mid"] == pytest.approx(-0.012, abs=1e-5)
+
