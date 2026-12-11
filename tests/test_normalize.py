@@ -150,3 +150,109 @@ def test_config_loads_defaults():
     assert cfg.backtest.limit_lock_pct == 0.095
     assert cfg.backtest.allow_short is False
     assert cfg.routing.overnight_regime == "post_open_1005"
+
+
+def test_non_nanosecond_parquet_timestamps():
+    norm = _get_normalize_module()
+
+    df_us = pd.DataFrame(
+        {
+            "timestamp": pd.Series(
+                pd.to_datetime(["2024-05-10 10:05:00", "2024-05-10 10:10:00"]).as_unit("us")
+            ),
+            "ticker": ["THYAO", "THYAO"],
+            "open": [100.0, 101.0],
+            "high": [101.0, 102.0],
+            "low": [99.0, 100.0],
+            "close": [100.5, 101.5],
+            "volume": [1000, 2000],
+        }
+    )
+    out_us = norm.normalize_ohlcv(df_us)
+    assert str(out_us["timestamp"].dtype) == "datetime64[ns, UTC]"
+    assert out_us.iloc[0]["timestamp"] == pd.Timestamp("2024-05-10 07:05:00", tz="UTC")
+
+    df_ms_tz = pd.DataFrame(
+        {
+            "news_id": [1],
+            "published_at_utc+3": pd.Series(
+                pd.to_datetime(["2024-05-10 13:05:00"])
+                .as_unit("ms")
+                .tz_localize("Europe/Istanbul")
+            ),
+            "has_exact_time": [True],
+            "source": ["kap"],
+            "language": ["tr"],
+            "title": ["Yeni İş İlişkisi"],
+            "body": ["body"],
+            "scope": ["TICKER"],
+            "tickers": [["THYAO"]],
+        }
+    )
+    out_ms_tz = norm.validate_news_contract(df_ms_tz)
+    assert str(out_ms_tz["published_at_utc"].dtype) == "datetime64[ns, UTC]"
+    assert out_ms_tz.iloc[0]["published_at_utc"] == pd.Timestamp("2024-05-10 10:05:00", tz="UTC")
+
+
+def test_empty_and_all_nat_timestamps():
+    norm = _get_normalize_module()
+
+    empty_ohlcv = pd.DataFrame(
+        {
+            "timestamp": pd.Series([], dtype="object"),
+            "ticker": pd.Series([], dtype="object"),
+            "open": pd.Series([], dtype="float64"),
+            "high": pd.Series([], dtype="float64"),
+            "low": pd.Series([], dtype="float64"),
+            "close": pd.Series([], dtype="float64"),
+            "volume": pd.Series([], dtype="float64"),
+        }
+    )
+    out_empty = norm.normalize_ohlcv(empty_ohlcv)
+    assert len(out_empty) == 0
+    assert str(out_empty["timestamp"].dtype) == "datetime64[ns, UTC]"
+
+    all_nat_news = pd.DataFrame(
+        {
+            "news_id": [1, 2],
+            "published_at_utc+3": pd.Series([pd.NaT, None], dtype="object"),
+            "has_exact_time": [False, False],
+            "source": ["kap", "aa"],
+            "language": ["tr", "tr"],
+            "title": ["Haber 1", "Haber 2"],
+            "body": ["b1", "b2"],
+            "scope": ["TICKER", "TR_MACRO"],
+            "tickers": [["THYAO"], []],
+        }
+    )
+    out_nat = norm.validate_news_contract(all_nat_news)
+    assert str(out_nat["published_at_utc"].dtype) == "datetime64[ns, UTC]"
+    assert out_nat["published_at_utc"].isna().all()
+
+
+def test_derive_kap_disclosure_class_handles_na_and_nan():
+    norm = _get_normalize_module()
+
+    assert norm.derive_kap_disclosure_class("Finansal Rapor", pd.NA) == "NON_KAP"
+    assert norm.derive_kap_disclosure_class("Finansal Rapor", np.nan) == "NON_KAP"
+    assert norm.derive_kap_disclosure_class(pd.NA, "kap") == "DIGER_KAP"
+    assert norm.derive_kap_disclosure_class(np.nan, "kap") == "DIGER_KAP"
+
+    df = pd.DataFrame(
+        {
+            "news_id": [1, 2, 3],
+            "published_at_utc": pd.to_datetime(
+                ["2024-05-10 07:00:00Z", "2024-05-10 08:00:00Z", "2024-05-10 09:00:00Z"]
+            ),
+            "has_exact_time": [True, True, True],
+            "source": pd.Series(["kap", pd.NA, "kap"], dtype="string[pyarrow]"),
+            "language": ["tr", "tr", "tr"],
+            "title": pd.Series([pd.NA, "Yeni İş İlişkisi", "Temettü Ödemesi"], dtype="string[pyarrow]"),
+            "body": ["b1", "b2", "b3"],
+            "scope": ["TICKER", "TICKER", "TICKER"],
+            "tickers": [["THYAO"], ["ASELS"], ["TUPRS"]],
+        }
+    )
+    out = norm.validate_news_contract(df)
+    assert list(out["disclosureClass"]) == ["DIGER_KAP", "NON_KAP", "TEMETTU"]
+

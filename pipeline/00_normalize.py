@@ -82,13 +82,22 @@ def _fold_turkish(text: str) -> str:
 
 def _to_utc_series(series: pd.Series, naive_tz: str) -> pd.Series:
     """Convert naive, tz-aware, or mixed timestamp series to datetime64[ns, UTC]."""
+    if len(series) == 0:
+        return pd.Series(
+            pd.DatetimeIndex([], tz="UTC").as_unit("ns"),
+            index=series.index,
+            dtype="datetime64[ns, UTC]",
+        )
+
     if isinstance(series.dtype, pd.DatetimeTZDtype):
-        return series.dt.tz_convert("UTC")
+        return series.dt.tz_convert("UTC").dt.as_unit("ns")
 
     if pd.api.types.is_datetime64_any_dtype(series):
-        return series.dt.tz_localize(naive_tz).dt.tz_convert("UTC")
+        return series.dt.tz_localize(naive_tz).dt.tz_convert("UTC").dt.as_unit("ns")
 
     def _parse_one(val: object) -> pd.Timestamp:
+        if pd.isna(val):
+            return pd.NaT
         ts = pd.Timestamp(val)
         if pd.isna(ts):
             return pd.NaT
@@ -97,15 +106,24 @@ def _to_utc_series(series: pd.Series, naive_tz: str) -> pd.Series:
         return ts.tz_convert("UTC")
 
     parsed = [_parse_one(v) for v in series.tolist()]
-    return pd.Series(pd.DatetimeIndex(parsed), index=series.index, dtype="datetime64[ns, UTC]")
+    idx = pd.DatetimeIndex(parsed)
+    if idx.tz is None:
+        idx = idx.tz_localize("UTC")
+    else:
+        idx = idx.tz_convert("UTC")
+    idx = idx.as_unit("ns")
+    return pd.Series(idx, index=series.index)
 
 
-def derive_kap_disclosure_class(title: str, source: str) -> str:
+def derive_kap_disclosure_class(title: object, source: object) -> str:
     """Classify a news headline into a canonical KAP disclosure class or NON_KAP."""
-    if str(source or "").strip().lower() != "kap":
+    if pd.isna(source) or str(source).strip().lower() != "kap":
         return "NON_KAP"
 
-    folded = _fold_turkish(str(title or ""))
+    if pd.isna(title):
+        return "DIGER_KAP"
+
+    folded = _fold_turkish(str(title))
     for label, pattern in _KAP_CLASS_PATTERNS:
         if pattern.search(folded):
             return label
