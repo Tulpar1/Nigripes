@@ -146,6 +146,8 @@ def _is_valid_chunk(chunk_path: Path, expected_ids: list[str]) -> bool:
     if not chunk_path.exists():
         return False
     try:
+        if pq.read_schema(chunk_path).names != _CHUNK_ARROW_SCHEMA.names:
+            return False
         existing = pd.read_parquet(chunk_path, columns=["news_id"])
     except Exception:
         return False
@@ -160,11 +162,16 @@ def _write_chunk_parquet(
     embeddings: np.ndarray,
     scores: pd.DataFrame,
 ) -> None:
-    emb_f32 = np.asarray(embeddings, dtype=np.float32)
+    emb_f32 = np.ascontiguousarray(embeddings, dtype=np.float32)
+    n_rows, dim = emb_f32.shape
+    offsets = np.arange(0, (n_rows + 1) * dim, dim, dtype=np.int32)
+    emb_array = pa.ListArray.from_arrays(
+        offsets, pa.array(emb_f32.ravel(), type=pa.float32())
+    )
     table = pa.table(
         {
             "news_id": pa.array(news_ids, type=pa.string()),
-            "embedding": pa.array(emb_f32.tolist(), type=pa.list_(pa.float32())),
+            "embedding": emb_array,
             "zs_fin_pos": pa.array(
                 scores["zs_fin_pos"].to_numpy(dtype=np.float32), type=pa.float32()
             ),
