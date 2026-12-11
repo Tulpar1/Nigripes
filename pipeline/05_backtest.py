@@ -205,13 +205,16 @@ def simulate_head_backtest(
         if start_pos >= len(ts_ns):
             continue
 
-        # Forward scan strictly after entry bar if entry bar matches entry_ts, up to horizon_bars capped at EOD
+        # Scan starting AT the entry bar (entry_ts is bar open) up to horizon_bars capped at same-day EOD
         entry_local = entry_ts.tz_convert(tz_name)
         entry_date = entry_local.date()
 
-        first_scan = start_pos + 1 if ts_ns[start_pos] == entry_ts_ns else start_pos
         local_dates = bars["local_dates"]
         local_sec = bars["local_sec"]
+        if local_dates[start_pos] != entry_date or local_sec[start_pos] > eod_cap_sec:
+            continue
+
+        first_scan = start_pos
         highs = bars["high"]
         lows = bars["low"]
         closes = bars["close"]

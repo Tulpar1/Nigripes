@@ -243,3 +243,41 @@ def test_wf_purge_embargo_hours_and_oof_no_leak(tmp_path: Path):
     saved_path = mod.save_artifacts(results_a["full_hybrid"].final_bundle, tmp_path / "bundle.joblib")
     loaded_bundle = mod.load_artifacts(saved_path)
     assert loaded_bundle["feature_names"] == results_a["full_hybrid"].final_bundle["feature_names"]
+
+
+def test_train_ablation_suite_sorts_chronologically_and_no_boundary_double_count():
+    """Verify shuffled/ticker-sorted input produces identical leak-free OOF and no duplicate test rows."""
+    mod = _get_train_module()
+    cfg = TrainingConfig(
+        train_months=12,
+        calib_months=4,
+        test_months=4,
+        step_months=4,
+        embargo_hours=24,
+        inner_cv_splits=4,
+        logreg_c=0.5,
+        pca_components=6,
+        calibration_method="sigmoid",
+        class_weight=None,
+        random_state=42,
+    )
+
+    df_chrono = _make_synthetic_labeled_df(n_rows=260, start_date="2022-01-03", freq_days=4, emb_dim=16)
+    # Ticker-sorted (non-chronological!) copy
+    df_ticker_sorted = df_chrono.sort_values(["ticker", "entry_ts"], ascending=[True, False]).reset_index(drop=True)
+
+    res_chrono = mod.train_ablation_suite(df_chrono, "y_short", "label_end_ts_short", cfg)
+    res_shuffled = mod.train_ablation_suite(df_ticker_sorted, "y_short", "label_end_ts_short", cfg)
+
+    for variant in ("tech_only", "nlp_macro_only", "full_hybrid"):
+        oof_c = res_chrono[variant].oof_df
+        oof_s = res_shuffled[variant].oof_df
+        assert len(oof_c) == len(oof_s) > 0
+        # No row should ever be double-counted across consecutive folds
+        assert oof_c["row_idx"].is_unique
+        assert np.allclose(
+            oof_c[["p_down", "p_neutral", "p_up"]].to_numpy(),
+            oof_s[["p_down", "p_neutral", "p_up"]].to_numpy(),
+            atol=1e-6,
+        )
+

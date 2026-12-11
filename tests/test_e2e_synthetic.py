@@ -325,6 +325,10 @@ def test_e2e_synthetic_pipeline_runs_and_emits_ablation_report(tmp_path: Path):
         "03_labeling",
         "04_train_wf",
         "05_backtest",
+        "intraday_short",
+        "intraday_mid",
+        "overnight_short",
+        "overnight_mid",
         "ablation_report.md",
     ):
         assert required_token in full_source, f"Missing '{required_token}' in colab_runner.ipynb"

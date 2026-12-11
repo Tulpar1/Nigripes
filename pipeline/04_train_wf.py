@@ -130,8 +130,19 @@ def generate_walk_forward_splits(
             & (end_ts < test_start)
         )
 
-        # Test window: strictly after calib_end + embargo
-        test_mask = (ts >= test_start) & (ts <= test_end)
+        # Test window: half-open [test_start, test_end) so consecutive folds never double-count boundaries
+        next_window_start = window_start + pd.DateOffset(months=int(cfg.step_months))
+        next_test_start = (
+            next_window_start
+            + pd.DateOffset(months=int(cfg.train_months))
+            + embargo
+            + pd.DateOffset(months=int(cfg.calib_months))
+            + embargo
+        )
+        if next_test_start > max_ts:
+            test_mask = (ts >= test_start) & (ts <= test_end)
+        else:
+            test_mask = (ts >= test_start) & (ts < test_end)
 
         train_idx = np.flatnonzero(train_mask.to_numpy())
         calib_idx = np.flatnonzero(calib_mask.to_numpy())
@@ -374,9 +385,10 @@ def train_ablation_suite(
     time_col: str = "entry_ts",
 ) -> dict[str, WalkForwardResult]:
     """Train all 3 mandatory ablation variants ('tech_only', 'nlp_macro_only', 'full_hybrid') via Walk-Forward."""
-    work = df.reset_index(drop=True).copy()
+    work = df.copy()
     work[time_col] = _ensure_utc_ns(work[time_col])
     work[label_end_col] = _ensure_utc_ns(work[label_end_col])
+    work = work.sort_values(time_col, ascending=True, kind="mergesort").reset_index(drop=True)
 
     folds = generate_walk_forward_splits(work[time_col], work[label_end_col], cfg)
     tech_base_cols, nlp_macro_base_cols = _select_base_feature_columns(work)

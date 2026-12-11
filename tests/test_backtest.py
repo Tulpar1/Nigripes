@@ -260,3 +260,72 @@ def test_ablation_limit_lock_and_same_bar_sl(tmp_path: Path):
     assert json_path.exists() and md_path.exists()
     md_text = md_path.read_text(encoding="utf-8")
     assert "tech_only" in md_text and "nlp_macro_only" in md_text and "full_hybrid" in md_text
+
+
+def test_entry_bar_sl_breach_and_next_day_skip():
+    """Verify entry bar itself is scanned for SL breach, and missing same-day bar skips trade."""
+    bt = _get_backtest_module()
+
+    ohlcv = pd.concat(
+        [_make_day_ohlcv("2024-03-04"), _make_day_ohlcv("2024-03-05")],
+        ignore_index=True,
+    )
+
+    # Breach SL on the EXACT entry bar (10:30) while next bar (10:35) rockets to TP
+    ts_entry = pd.Timestamp("2024-03-04 10:30:00", tz="Europe/Istanbul").tz_convert("UTC")
+    _set_bar(ohlcv, "THYAO", "2024-03-04 10:30:00", open_=100.0, high=100.5, low=98.5, close=99.5)
+    _set_bar(ohlcv, "THYAO", "2024-03-04 10:35:00", open_=100.0, high=105.0, low=100.0, close=104.0)
+
+    # Signal after market close (18:00) on 2024-03-04 -> start_pos lands on 2024-03-05 -> MUST be skipped
+    ts_after_close = pd.Timestamp("2024-03-04 18:00:00", tz="Europe/Istanbul").tz_convert("UTC")
+
+    oof_df = pd.DataFrame(
+        [
+            {
+                "row_idx": 0,
+                "fold_id": 0,
+                "ticker": "THYAO",
+                "entry_ts": ts_entry,
+                "entry_price": 100.0,
+                "tp_pct": 0.02,
+                "sl_pct": 0.01,
+                "prev_close": 100.0,
+                "y_true": -1,
+                "p_down": 0.05,
+                "p_neutral": 0.10,
+                "p_up": 0.85,
+            },
+            {
+                "row_idx": 1,
+                "fold_id": 0,
+                "ticker": "THYAO",
+                "entry_ts": ts_after_close,
+                "entry_price": 100.0,
+                "tp_pct": 0.02,
+                "sl_pct": 0.01,
+                "prev_close": 100.0,
+                "y_true": 1,
+                "p_down": 0.05,
+                "p_neutral": 0.10,
+                "p_up": 0.85,
+            },
+        ]
+    )
+
+    cfg = BacktestConfig(
+        one_way_cost_bps=25,
+        min_confidence_tau=0.65,
+        limit_lock_pct=0.095,
+        allow_short=False,
+        pessimistic_same_bar_sl=True,
+    )
+
+    metrics, trades_df = bt.simulate_head_backtest(oof_df=oof_df, ohlcv_df=ohlcv, horizon_bars=6, cfg=cfg)
+    assert metrics.n_trades == 1
+    row0 = trades_df.iloc[0]
+    assert row0["row_idx"] == 0
+    assert row0["exit_reason"] == "sl"
+    assert row0["exit_ts"] == ts_entry
+    assert np.isclose(row0["gross_return"], -0.01, atol=1e-6)
+    assert np.isclose(row0["net_return"], -0.015, atol=1e-6)
+
