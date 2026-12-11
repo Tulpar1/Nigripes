@@ -114,8 +114,18 @@ def build_macro_context_grid(
         )
 
     work = macro_df.copy()
+    work = work.loc[work["macro_scope"].notna()].copy()
+    if len(work) == 0:
+        return pd.DataFrame(
+            {"timestamp": pd.Series(pd.DatetimeIndex([], tz="UTC").as_unit("ns"))}
+        )
     work["published_at_utc"] = _ensure_utc_ns(work["published_at_utc"])
-    work["macro_scope"] = work["macro_scope"].astype(str)
+    work["macro_scope"] = work["macro_scope"].astype(str).str.strip()
+    work = work.loc[work["macro_scope"] != ""].copy()
+    if len(work) == 0:
+        return pd.DataFrame(
+            {"timestamp": pd.Series(pd.DatetimeIndex([], tz="UTC").as_unit("ns"))}
+        )
     if "zs_fin_diff" not in work.columns:
         work["zs_fin_diff"] = np.float32(0.0)
     else:
@@ -384,23 +394,40 @@ def _merge_tech_asof(
 def _compute_overnight_vol_zscore(
     overnight_df: pd.DataFrame,
     cfg: RoutingConfig,
+    trading_dates: list[date],
+    decision_hhmm: str,
+    tz_name: str,
 ) -> pd.Series:
-    """Compute strictly past (`closed='left'`) 30-night rolling Z-score of overnight_news_per_hour per ticker."""
+    """Compute strictly past (`closed='left'`) 30-night rolling Z-score across all trading nights per ticker."""
     out = pd.Series(np.nan, index=overnight_df.index, dtype=np.float64)
     window_str = f"{int(cfg.zscore_window_days)}D"
     min_periods = max(2, int(cfg.zscore_min_periods_days))
 
+    # Nights with an observable preceding trading close in trading_dates.
+    base_nights = trading_dates[1:] if len(trading_dates) > 1 else trading_dates
+
     for _, group in overnight_df.groupby("ticker", sort=False):
         ordered = group.sort_values("decision_ts_utc", ascending=True, kind="mergesort")
-        s = pd.Series(
+        event_dates = set(ordered["target_trading_date"].tolist())
+        full_dates = sorted(set(base_nights) | event_dates)
+        full_ts = pd.DatetimeIndex(
+            [
+                pd.Timestamp(f"{d.isoformat()} {decision_hhmm}", tz=tz_name).tz_convert("UTC")
+                for d in full_dates
+            ]
+        ).as_unit("ns")
+
+        event_series = pd.Series(
             ordered["overnight_news_per_hour"].astype(np.float64).to_numpy(),
-            index=pd.DatetimeIndex(ordered["decision_ts_utc"]),
+            index=pd.DatetimeIndex(ordered["decision_ts_utc"]).as_unit("ns"),
         )
-        roll = s.rolling(window_str, min_periods=min_periods, closed="left")
+        full_series = event_series.reindex(full_ts, fill_value=0.0)
+
+        roll = full_series.rolling(window_str, min_periods=min_periods, closed="left")
         mean = roll.mean()
         std = roll.std(ddof=0)
-        z = (s - mean) / (std + float(cfg.zscore_eps))
-        out.loc[ordered.index] = z.to_numpy()
+        z_full = (full_series - mean) / (std + float(cfg.zscore_eps))
+        out.loc[ordered.index] = z_full.reindex(event_series.index).to_numpy()
 
     return out.astype(np.float32)
 
@@ -636,7 +663,13 @@ def route_and_align(
             ["decision_ts_utc", "ticker"], ascending=True, kind="mergesort"
         ).reset_index(drop=True)
 
-        overnight_df["overnight_vol_zscore"] = _compute_overnight_vol_zscore(overnight_df, cfg)
+        overnight_df["overnight_vol_zscore"] = _compute_overnight_vol_zscore(
+            overnight_df,
+            cfg=cfg,
+            trading_dates=trading_dates,
+            decision_hhmm=decision_hhmm,
+            tz_name=tz_name,
+        )
 
         # Regime-locked opening features: ONLY for post_open_1005.
         if cfg.overnight_regime == "post_open_1005":

@@ -390,3 +390,67 @@ def test_missing_benchmark_bar_handled():
     after_init = thyao_tech.iloc[3:]
     assert after_init["rel_strength_15m"].notna().all()
     assert after_init["atr_pct"].dtype == np.float32
+
+
+def test_sparse_ticker_overnight_zscore_and_null_macro_scope():
+    mod = _get_align_module()
+
+    # Null macro_scope rows must be filtered before string conversion (no "nan_" prefix).
+    macro_df = pd.DataFrame(
+        [
+            {
+                "news_id": "m_valid",
+                "published_at_utc": pd.Timestamp("2025-01-06 10:00:00", tz="Europe/Istanbul").tz_convert("UTC"),
+                "macro_scope": "TR_MACRO",
+                "embedding": np.ones(4, dtype=np.float32),
+                "zs_fin_pos": np.float32(0.2),
+                "zs_fin_neg": np.float32(0.0),
+                "zs_fin_diff": np.float32(0.2),
+            },
+            {
+                "news_id": "m_null",
+                "published_at_utc": pd.Timestamp("2025-01-06 10:05:00", tz="Europe/Istanbul").tz_convert("UTC"),
+                "macro_scope": None,
+                "embedding": np.ones(4, dtype=np.float32),
+                "zs_fin_pos": np.float32(0.5),
+                "zs_fin_neg": np.float32(0.0),
+                "zs_fin_diff": np.float32(0.5),
+            },
+        ]
+    )
+    cfg = RoutingConfig(
+        overnight_regime="post_open_1005",
+        zscore_window_days=30,
+        zscore_min_periods_days=7,
+        warmup_days=0,
+    )
+    grid = mod.build_macro_context_grid(macro_df, cfg)
+    assert not any(col.startswith("nan_") for col in grid.columns)
+    assert "tr_macro_count_60m" in grid.columns
+
+    # Sparse ticker: only 2 overnight news events across 11 trading days (< 7 event nights),
+    # yet 9 quiet prior trading nights exist -> must produce a finite positive overnight_vol_zscore.
+    trading_dates = [
+        "2025-01-06", "2025-01-07", "2025-01-08", "2025-01-09", "2025-01-10",
+        "2025-01-13", "2025-01-14", "2025-01-15", "2025-01-16", "2025-01-17",
+        "2025-01-20",
+    ]
+    ohlcv_df = _make_ohlcv_days(trading_dates)
+    tech_df = mod.compute_technical_context(ohlcv_df, benchmark_ticker="XU100", cfg=cfg)
+
+    events_df = pd.DataFrame(
+        [
+            _make_event_row("sp_1", "THYAO", "2025-01-08 20:00:00"),
+            _make_event_row("sp_2", "THYAO", "2025-01-17 20:00:00"),
+        ]
+    )
+    _, overnight_df = mod.route_and_align(events_df, grid, tech_df, ohlcv_df, cfg)
+    assert len(overnight_df) == 2
+
+    late_row = overnight_df.loc[
+        overnight_df["decision_ts_utc"]
+        == pd.Timestamp("2025-01-20 10:05:00", tz="Europe/Istanbul").tz_convert("UTC")
+    ].iloc[0]
+    assert np.isfinite(float(late_row["overnight_vol_zscore"]))
+    assert float(late_row["overnight_vol_zscore"]) > 0.0
+
