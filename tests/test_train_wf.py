@@ -281,3 +281,70 @@ def test_train_ablation_suite_sorts_chronologically_and_no_boundary_double_count
             atol=1e-6,
         )
 
+
+def test_csharp_portable_one_hot_platt_and_bundle_export(tmp_path):
+    """Verify pure float32 One-Hot features, exact C# scalar Platt math, and model_bundle.json export."""
+    import json
+
+    mod = _get_train_module()
+    cfg = TrainingConfig(
+        train_months=12,
+        calib_months=4,
+        test_months=4,
+        step_months=4,
+        embargo_hours=24,
+        inner_cv_splits=4,
+        logreg_c=0.5,
+        pca_components=6,
+        calibration_method="sigmoid",
+        class_weight=None,
+        random_state=42,
+    )
+
+    df = _make_synthetic_labeled_df(n_rows=220, start_date="2022-01-03", freq_days=4, emb_dim=16)
+    res = mod.train_ablation_suite(df, "y_short", "label_end_ts_short", cfg)
+    bundle = res["full_hybrid"].final_bundle
+
+    # 1. No raw categorical columns — only pure float32 One-Hot columns (oh_source_*, oh_disclosureClass_*)
+    fnames = bundle["feature_names"]
+    assert "source" not in fnames
+    assert "disclosureClass" not in fnames
+    assert any(f.startswith("oh_source_") for f in fnames)
+    assert any(f.startswith("oh_disclosureClass_") for f in fnames)
+    assert "oh_source___OTHER__" in fnames
+
+    # 2. Verify ScalarPlattCalibrator matches the exact 3-line C# formula bit-for-bit
+    cal = bundle["calibrator"]
+    assert isinstance(cal, mod.ScalarPlattCalibrator)
+    X_sample = np.zeros((3, len(fnames)), dtype=np.float32)
+    X_sample_df = pd.DataFrame(X_sample, columns=fnames)
+    py_probs = cal.predict_proba(X_sample_df)
+
+    raw_probs = mod.predict_aligned_proba(bundle["model"], X_sample_df)
+    a = np.asarray(bundle["platt_a"], dtype=np.float64)
+    b = np.asarray(bundle["platt_b"], dtype=np.float64)
+    cs_unnorm = 1.0 / (1.0 + np.exp(a * raw_probs + b))
+    cs_probs = cs_unnorm / cs_unnorm.sum(axis=1, keepdims=True)
+    assert np.allclose(py_probs, cs_probs, atol=1e-7)
+
+    # 3. Export model_bundle.json and validate all C# matrix weights
+    exported = mod.export_csharp_bundle(
+        bundle,
+        output_dir=tmp_path / "csharp_export",
+        pos_proto_vec=np.ones(16, dtype=np.float32),
+        neg_proto_vec=-np.ones(16, dtype=np.float32),
+        embed_model="intfloat/multilingual-e5-small",
+        export_onnx=False,
+    )
+    payload = json.loads(exported["model_bundle_json"].read_text(encoding="utf-8"))
+    assert payload["num_features"] == len(fnames)
+    assert payload["classes"] == [-1, 0, 1]
+    assert len(payload["platt_a"]) == 3
+    assert len(payload["platt_b"]) == 3
+    assert len(payload["pca_mean"]) == 16
+    assert len(payload["pca_components"]) == 6
+    assert len(payload["logreg_coef"]) > 0
+    assert len(payload["pos_proto_vec"]) == 16
+    assert payload["embed_model"] == "intfloat/multilingual-e5-small"
+
+

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 from pathlib import Path
 from typing import Protocol
 
@@ -65,9 +66,15 @@ class BgeM3Backend:
             if torch.cuda.is_available()
             else contextlib.nullcontext()
         )
+        # intfloat/multilingual-e5-* models expect a "passage: " prefix for optimal embeddings
+        model_inputs = (
+            [t if t.startswith(("passage: ", "query: ")) else f"passage: {t}" for t in texts]
+            if "e5" in self.model_name.lower()
+            else texts
+        )
         with torch.inference_mode(), amp_ctx:
             vecs = self._model.encode(
-                texts,
+                model_inputs,
                 batch_size=batch_size,
                 normalize_embeddings=True,
                 convert_to_numpy=True,
@@ -247,6 +254,27 @@ def extract_embeddings_chunked(
             if cfg.neg_prototypes
             else np.zeros((0, 0), dtype=np.float32)
         )
+
+        # Persist mean prototype vectors for C# single-dot-product Zero-Shot inference
+        pos_norm = _l2_normalize(pos_vecs)
+        neg_norm = _l2_normalize(neg_vecs)
+        proto_payload = {
+            "embed_model": cfg.embed_model,
+            "pos_proto_vec": (
+                pos_norm.mean(axis=0).astype(np.float32).tolist()
+                if pos_norm.ndim == 2 and pos_norm.shape[0] > 0
+                else []
+            ),
+            "neg_proto_vec": (
+                neg_norm.mean(axis=0).astype(np.float32).tolist()
+                if neg_norm.ndim == 2 and neg_norm.shape[0] > 0
+                else []
+            ),
+        }
+        proto_path = Path(output_dir) / "prototypes.json"
+        proto_tmp = proto_path.with_suffix(".json.tmp")
+        proto_tmp.write_text(json.dumps(proto_payload), encoding="utf-8")
+        proto_tmp.replace(proto_path)
 
         for _, start, end, chunk_path, expected_ids in pending_chunks:
             chunk_df = news_df.iloc[start:end]

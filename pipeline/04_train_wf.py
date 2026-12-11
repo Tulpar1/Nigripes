@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from pathlib import Path
 from typing import Any
 
@@ -10,20 +11,11 @@ import joblib
 import lightgbm as lgb
 import numpy as np
 import pandas as pd
-from sklearn.calibration import CalibratedClassifierCV
 from sklearn.decomposition import PCA
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import TimeSeriesSplit
 
 from pipeline.config_loader import TrainingConfig
-
-try:
-    from sklearn.frozen import FrozenEstimator  # scikit-learn >= 1.6
-
-    _HAS_FROZEN_ESTIMATOR = True
-except ImportError:  # pragma: no cover - fallback for sklearn < 1.6
-    FrozenEstimator = None  # type: ignore[assignment]
-    _HAS_FROZEN_ESTIMATOR = False
 
 _CANONICAL_CLASSES = (-1, 0, 1)
 _CATEGORICAL_COLS = ("source", "disclosureClass")
@@ -195,48 +187,67 @@ def predict_aligned_proba(model: Any, X: Any) -> np.ndarray:
     return aligned
 
 
+class ScalarPlattCalibrator:
+    """C#-portable per-class Platt Scaling on top of a raw classifier.
+
+    Matches the exact 3-line C# formula:
+        p_cal[c] = 1 / (1 + exp(a[c] * raw_prob[c] + b[c]))
+    followed by sum normalization across classes [-1, 0, 1].
+    """
+
+    def __init__(
+        self,
+        base_model: Any,
+        platt_a: list[float],
+        platt_b: list[float],
+    ) -> None:
+        self.base_model = base_model
+        self.platt_a = [float(v) for v in platt_a]
+        self.platt_b = [float(v) for v in platt_b]
+        self.classes_ = np.array(_CANONICAL_CLASSES, dtype=np.int64)
+
+    def predict_proba(self, X: Any) -> np.ndarray:
+        raw_aligned = predict_aligned_proba(self.base_model, X)
+        a = np.asarray(self.platt_a, dtype=np.float64)[None, :]
+        b = np.asarray(self.platt_b, dtype=np.float64)[None, :]
+        logits = np.clip(a * raw_aligned + b, -60.0, 60.0)
+        p_cal = 1.0 / (1.0 + np.exp(logits))
+        row_sums = p_cal.sum(axis=1, keepdims=True)
+        row_sums = np.where(row_sums <= 0.0, 1.0, row_sums)
+        return p_cal / row_sums
+
+
 def fit_calibrate_classifier(
     base_model: Any,
     X_calib: Any,
     y_calib: np.ndarray,
     method: str = "sigmoid",
-) -> Any:
-    """Calibrate a pre-fitted classifier using FrozenEstimator (sklearn >= 1.6) or cv='prefit' fallback."""
+) -> ScalarPlattCalibrator:
+    """Fit per-class scalar Platt Scaling parameters (a[c], b[c]) on Calib slice.
+
+    Produces a C#-portable ScalarPlattCalibrator without wrapping LightGBM in
+    CalibratedClassifierCV, so the raw LGBMClassifier can be exported cleanly to ONNX.
+    """
+    _ = method  # Scalar Platt Scaling (sigmoid) is portable to C#
     y_arr = np.asarray(y_calib, dtype=np.int64)
-    unique_calib, counts = np.unique(y_arr, return_counts=True)
-    if len(unique_calib) < 2 or len(y_arr) < 2:
-        return base_model
+    raw_cal = predict_aligned_proba(base_model, X_calib)
 
-    base_classes = set(int(c) for c in getattr(base_model, "classes_", ()))
-    calib_classes = set(int(c) for c in unique_calib)
+    platt_a: list[float] = []
+    platt_b: list[float] = []
+    for col_idx, cls_val in enumerate(_CANONICAL_CLASSES):
+        y_bin = (y_arr == cls_val).astype(np.int64)
+        if len(y_bin) < 2 or len(np.unique(y_bin)) < 2:
+            platt_a.append(-1.0)
+            platt_b.append(0.5)
+            continue
+        lr = LogisticRegression(C=1.0, max_iter=300)
+        lr.fit(raw_cal[:, [col_idx]], y_bin)
+        # sklearn sigmoid: 1 / (1 + exp(-(coef * p + intercept)))
+        # C# formula:      1 / (1 + exp(a * p + b)) => a = -coef, b = -intercept
+        platt_a.append(float(-lr.coef_[0, 0]))
+        platt_b.append(float(-lr.intercept_[0]))
 
-    # If calibration slice is missing one of the base_model's classes, CalibratedClassifierCV
-    # with FrozenEstimator/prefit can raise or drop a class; calibrate when class sets match,
-    # otherwise fall back cleanly to the already-fitted base_model (whose probabilities sum to 1.0).
-    if base_classes and calib_classes != base_classes:
-        return base_model
-
-    min_count = int(counts.min())
-    if _HAS_FROZEN_ESTIMATOR and min_count < 2:
-        return base_model
-
-    try:
-        if _HAS_FROZEN_ESTIMATOR:
-            calibrator = CalibratedClassifierCV(
-                FrozenEstimator(base_model),
-                method=method,
-                cv=min(5, min_count),
-            )
-        else:  # pragma: no cover
-            calibrator = CalibratedClassifierCV(
-                base_model,
-                cv="prefit",
-                method=method,
-            )
-        calibrator.fit(X_calib, y_arr)
-        return calibrator
-    except ValueError:
-        return base_model
+    return ScalarPlattCalibrator(base_model=base_model, platt_a=platt_a, platt_b=platt_b)
 
 
 class _ConstantTextStacker:
@@ -326,21 +337,29 @@ def _prepare_feature_frame(
     df_slice: pd.DataFrame,
     base_cols: list[str],
     extra_numeric: dict[str, np.ndarray] | None,
-    category_levels: dict[str, list[str]],
+    one_hot_vocab: dict[str, list[str]],
 ) -> pd.DataFrame:
-    out = pd.DataFrame(index=df_slice.index)
+    """Build a pure float32 feature matrix (One-Hot encoding categoricals for ONNX/C# portability)."""
+    cols_data: dict[str, np.ndarray] = {}
     for col in base_cols:
         if col in _CATEGORICAL_COLS:
-            vals = df_slice[col].fillna("__MISSING__").astype(str)
-            cats = category_levels[col]
-            out[col] = pd.Categorical(vals, categories=cats)
+            vals = df_slice[col].fillna("__MISSING__").astype(str).to_numpy()
+            vocab = one_hot_vocab[col]
+            known = set(vocab)
+            for cat in vocab:
+                cols_data[f"oh_{col}_{cat}"] = (vals == cat).astype(np.float32)
+            cols_data[f"oh_{col}___OTHER__"] = np.array(
+                [0.0 if v in known else 1.0 for v in vals], dtype=np.float32
+            )
         else:
-            out[col] = pd.to_numeric(df_slice[col], errors="coerce").astype(np.float32)
+            cols_data[col] = (
+                pd.to_numeric(df_slice[col], errors="coerce").to_numpy(dtype=np.float32)
+            )
 
     if extra_numeric:
         for name, arr in extra_numeric.items():
-            out[name] = np.asarray(arr, dtype=np.float32)
-    return out
+            cols_data[name] = np.asarray(arr, dtype=np.float32)
+    return pd.DataFrame(cols_data, index=df_slice.index)
 
 
 def _fit_lgbm_classifier(
@@ -515,11 +534,13 @@ def train_ablation_suite(
             final_bundle = {
                 "model": base_model,
                 "calibrator": calibrator,
+                "platt_a": calibrator.platt_a,
+                "platt_b": calibrator.platt_b,
                 "pca": pca_model,
                 "text_stacker": text_stacker,
                 "feature_names": list(X_tr.columns),
                 "categorical_cols": cat_cols_present,
-                "category_levels": cat_levels,
+                "one_hot_vocab": cat_levels,
             }
 
         if oof_chunks:
@@ -548,3 +569,91 @@ def save_artifacts(bundle: dict[str, Any], path: Path) -> Path:
 def load_artifacts(path: Path) -> dict[str, Any]:
     """Load persisted model bundle via joblib."""
     return joblib.load(Path(path))
+
+
+def export_csharp_bundle(
+    bundle: dict[str, Any],
+    output_dir: Path,
+    pos_proto_vec: list[float] | np.ndarray | None = None,
+    neg_proto_vec: list[float] | np.ndarray | None = None,
+    embed_model: str = "BAAI/bge-m3",
+    export_onnx: bool = False,
+) -> dict[str, Path]:
+    """Export C#-ready model_bundle.json (pure math weights) and optional raw LightGBM ONNX (zipmap=False)."""
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    feature_names = list(bundle.get("feature_names", []))
+    pca_model = bundle.get("pca")
+    text_stacker = bundle.get("text_stacker")
+
+    payload: dict[str, Any] = {
+        "embed_model": embed_model,
+        "classes": list(_CANONICAL_CLASSES),
+        "feature_names": feature_names,
+        "num_features": len(feature_names),
+        "one_hot_vocab": bundle.get("one_hot_vocab", {}),
+        "platt_a": [float(v) for v in bundle.get("platt_a", [-1.0, -1.0, -1.0])],
+        "platt_b": [float(v) for v in bundle.get("platt_b", [0.5, 0.5, 0.5])],
+        "pos_proto_vec": (
+            np.asarray(pos_proto_vec, dtype=np.float32).tolist()
+            if pos_proto_vec is not None
+            else []
+        ),
+        "neg_proto_vec": (
+            np.asarray(neg_proto_vec, dtype=np.float32).tolist()
+            if neg_proto_vec is not None
+            else []
+        ),
+        "pca_mean": (
+            np.asarray(pca_model.mean_, dtype=np.float32).tolist()
+            if pca_model is not None and hasattr(pca_model, "mean_")
+            else []
+        ),
+        "pca_components": (
+            np.asarray(pca_model.components_, dtype=np.float32).tolist()
+            if pca_model is not None and hasattr(pca_model, "components_")
+            else []
+        ),
+        "logreg_classes": (
+            [int(c) for c in text_stacker.classes_]
+            if text_stacker is not None and hasattr(text_stacker, "classes_")
+            else []
+        ),
+        "logreg_coef": (
+            np.asarray(text_stacker.coef_, dtype=np.float32).tolist()
+            if text_stacker is not None and hasattr(text_stacker, "coef_")
+            else []
+        ),
+        "logreg_intercept": (
+            np.asarray(text_stacker.intercept_, dtype=np.float32).tolist()
+            if text_stacker is not None and hasattr(text_stacker, "intercept_")
+            else []
+        ),
+    }
+
+    json_path = out_dir / "model_bundle.json"
+    tmp_json = json_path.with_suffix(".json.tmp")
+    tmp_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp_json.replace(json_path)
+
+    exported: dict[str, Path] = {"model_bundle_json": json_path}
+
+    if export_onnx:
+        lgbm_model = bundle.get("model")
+        if not isinstance(lgbm_model, lgb.LGBMClassifier):
+            raise ValueError("ONNX export requires a fitted LGBMClassifier in bundle['model']")
+        from onnxmltools.convert import convert_lightgbm
+        from onnxmltools.convert.common.data_types import FloatTensorType
+
+        initial_type = [("input", FloatTensorType([None, len(feature_names)]))]
+        onnx_model = convert_lightgbm(
+            lgbm_model,
+            initial_types=initial_type,
+            options={id(lgbm_model): {"zipmap": False}},
+        )
+        onnx_path = out_dir / "lgbm_model.onnx"
+        onnx_path.write_bytes(onnx_model.SerializeToString())
+        exported["lgbm_onnx"] = onnx_path
+
+    return exported
