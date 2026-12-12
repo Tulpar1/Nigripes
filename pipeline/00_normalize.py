@@ -184,11 +184,14 @@ def normalize_ohlcv(
     tz_source: str = "Europe/Istanbul",
 ) -> pd.DataFrame:
     """Normalize OHLCV DataFrame to UTC timestamps, float32 prices/volume, and deduplicated order."""
-    missing = [col for col in REQUIRED_OHLCV_COLUMNS if col not in df.columns]
+    out = df.copy()
+    if "timestamp" not in out.columns and "bar_time" in out.columns:
+        out = out.rename(columns={"bar_time": "timestamp"})
+
+    missing = [col for col in REQUIRED_OHLCV_COLUMNS if col not in out.columns]
     if missing:
         raise ValueError(f"Missing required OHLCV columns: {missing}")
 
-    out = df.copy()
     out["timestamp"] = _to_utc_series(out["timestamp"], naive_tz=tz_source)
 
     for col in ("open", "high", "low", "close", "volume"):
