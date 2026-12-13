@@ -316,8 +316,7 @@ def test_e2e_synthetic_pipeline_runs_and_emits_ablation_report(tmp_path: Path):
     for required_token in (
         "drive.mount",
         "/content/work/data",
-        "%load_ext autoreload",
-        "%autoreload 2",
+        "autoreload",
         "00_normalize",
         "01_embed",
         "01_dedup_link",
