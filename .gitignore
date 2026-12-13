@@ -10,6 +10,7 @@ venv/
 data/
 artifacts/
 reports/
+*.parquet
 
 # SDD scratch workspace
 .superpowers/
@@ -17,3 +18,4 @@ reports/
 # OS
 .DS_Store
 Thumbs.db
+
