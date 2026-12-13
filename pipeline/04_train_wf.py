@@ -383,12 +383,15 @@ def _fit_lgbm_classifier(
         return _ConstantTextStacker(p_down, p_up)
 
     params: dict[str, Any] = {
-        "n_estimators": 80,
-        "learning_rate": 0.05,
-        "num_leaves": 15,
-        "min_child_samples": max(2, min(20, len(y_train) // 5)),
+        "n_estimators": int(cfg.lgbm_n_estimators),
+        "learning_rate": float(cfg.lgbm_learning_rate),
+        "max_depth": int(cfg.lgbm_max_depth),
+        "num_leaves": int(cfg.lgbm_num_leaves),
+        "min_child_samples": max(2, min(int(cfg.lgbm_min_child_samples), len(y_train) // 5)),
         "subsample": 0.8,
-        "colsample_bytree": 0.8,
+        "colsample_bytree": float(cfg.lgbm_colsample_bytree),
+        "reg_alpha": float(cfg.lgbm_reg_alpha),
+        "reg_lambda": float(cfg.lgbm_reg_lambda),
         "class_weight": cfg.class_weight,
         "random_state": int(cfg.random_state),
         "n_jobs": 1,
@@ -454,9 +457,16 @@ def train_ablation_suite(
             cal_idx = fold.calib_idx
             te_idx = fold.test_idx
 
-            y_tr = work.iloc[tr_idx][target_col].to_numpy(dtype=np.int64)
-            y_cal = work.iloc[cal_idx][target_col].to_numpy(dtype=np.int64)
+            y_tr_raw = work.iloc[tr_idx][target_col].to_numpy(dtype=np.int64)
+            y_cal_raw = work.iloc[cal_idx][target_col].to_numpy(dtype=np.int64)
             y_te = work.iloc[te_idx][target_col].to_numpy(dtype=np.int64)
+
+            if cfg.binary_up_target:
+                y_tr = (y_tr_raw == 1).astype(np.int64)
+                y_cal = (y_cal_raw == 1).astype(np.int64)
+            else:
+                y_tr = y_tr_raw
+                y_cal = y_cal_raw
 
             # Fit categorical vocab strictly on Train fold
             cat_levels: dict[str, list[str]] = {}
@@ -533,6 +543,11 @@ def train_ablation_suite(
                         else np.full(len(te_idx), np.nan, dtype=np.float32)
                     ),
                     "y_true": y_te.astype(np.int8),
+                    "disclosureClass": (
+                        te_slice["disclosureClass"].astype(str).to_numpy()
+                        if "disclosureClass" in te_slice.columns
+                        else np.full(len(te_idx), "UNKNOWN", dtype=object)
+                    ),
                     "p_down": test_probs[:, 0].astype(np.float32),
                     "p_neutral": test_probs[:, 1].astype(np.float32),
                     "p_up": test_probs[:, 2].astype(np.float32),

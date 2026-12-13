@@ -31,12 +31,18 @@ class BacktestMetrics:
     p_up_max: float = 0.0
 
 
+_HIGH_IMPACT_KAP_CLASSES = frozenset(
+    {"YENI_IS", "FINANSAL_RAPOR", "TEMETTU", "SERMAYE"}
+)
+
+
 @dataclass
 class AblationReport:
     results: dict[str, BacktestMetrics]
     gate_passed: bool
     gate_reasons: list[str]
     threshold_sweep: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    catalyst_breakdown: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def _ensure_utc_ns(series: pd.Series) -> pd.Series:
@@ -360,6 +366,7 @@ def run_ablation_backtest(
     """Run pessimistic backtest on all 3 ablation baselines, threshold sweep, and Go/No-Go gate."""
     metrics_by_variant: dict[str, BacktestMetrics] = {}
     sweep_by_variant: dict[str, list[dict[str, Any]]] = {}
+    catalyst_by_variant: dict[str, dict[str, Any]] = {}
     tau_grid = sorted(set(float(t) for t in sweep_taus) | {float(cfg.min_confidence_tau)})
 
     for variant in ("tech_only", "nlp_macro_only", "full_hybrid"):
@@ -372,6 +379,27 @@ def run_ablation_backtest(
             eod_cap_time=eod_cap_time,
         )
         metrics_by_variant[variant] = metrics
+
+        # High-Impact KAP Catalyst breakdown (YENI_IS, FINANSAL_RAPOR, TEMETTU, SERMAYE)
+        if "disclosureClass" in wf_res.oof_df.columns and len(wf_res.oof_df) > 0:
+            cat_df = wf_res.oof_df[
+                wf_res.oof_df["disclosureClass"].isin(_HIGH_IMPACT_KAP_CLASSES)
+            ]
+            cat_cfg = cfg.model_copy(update={"min_confidence_tau": 0.45})
+            cat_m, _ = simulate_head_backtest(
+                oof_df=cat_df,
+                ohlcv_df=ohlcv_df,
+                horizon_bars=horizon_bars,
+                cfg=cat_cfg,
+                eod_cap_time=eod_cap_time,
+            )
+            catalyst_by_variant[variant] = {
+                "n_events": int(len(cat_df)),
+                "roc_auc_up": cat_m.roc_auc_up,
+                "n_trades_at_045": cat_m.n_trades,
+                "precision_at_045": cat_m.precision,
+                "profit_factor_at_045": cat_m.profit_factor,
+            }
 
         rows: list[dict[str, Any]] = []
         for tau in tau_grid:
@@ -430,6 +458,7 @@ def run_ablation_backtest(
         gate_passed=bool(cond1 and cond2 and cond3),
         gate_reasons=reasons,
         threshold_sweep=sweep_by_variant,
+        catalyst_breakdown=catalyst_by_variant,
     )
 
 
@@ -472,6 +501,23 @@ def format_ablation_markdown(report: AblationReport) -> str:
                     f"| `{variant}` | {row['tau']:.2f} | {row['n_signals']} | {row['n_trades']} | "
                     f"{row['precision']:.2%} | {pf_str} | {row['sharpe_ratio']:.3f} | {row['total_return']:.2%} |"
                 )
+
+    if report.catalyst_breakdown:
+        lines.append("")
+        lines.append("## High-Impact KAP Catalyst Breakdown (`YENI_IS`, `FINANSAL_RAPOR`, `TEMETTU`, `SERMAYE`)")
+        lines.append("")
+        lines.append("| Variant | Catalyst Events | ROC-AUC (UP) | Trades @0.45 | Precision @0.45 | PF @0.45 |")
+        lines.append("| --- | ---: | ---: | ---: | ---: | ---: |")
+        for variant in ("tech_only", "nlp_macro_only", "full_hybrid"):
+            if variant not in report.catalyst_breakdown:
+                continue
+            cb = report.catalyst_breakdown[variant]
+            pf_val = float(cb["profit_factor_at_045"])
+            pf_str = "inf" if math.isinf(pf_val) else f"{pf_val:.3f}"
+            lines.append(
+                f"| `{variant}` | {cb['n_events']} | {cb['roc_auc_up']:.3f} | "
+                f"{cb['n_trades_at_045']} | {cb['precision_at_045']:.2%} | {pf_str} |"
+            )
 
     lines.append("")
     return "\n".join(lines)

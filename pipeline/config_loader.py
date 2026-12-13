@@ -63,7 +63,16 @@ class TrainingConfig(BaseModel):
     embargo_hours: int = 24
     inner_cv_splits: int = 4
     logreg_c: float = 0.5
-    pca_components: int = 12
+    pca_components: int = 0
+    binary_up_target: bool = True
+    lgbm_n_estimators: int = 120
+    lgbm_learning_rate: float = 0.03
+    lgbm_max_depth: int = 3
+    lgbm_num_leaves: int = 7
+    lgbm_min_child_samples: int = 30
+    lgbm_colsample_bytree: float = 0.6
+    lgbm_reg_alpha: float = 1.0
+    lgbm_reg_lambda: float = 5.0
     calibration_method: Literal["sigmoid", "isotonic"] = "sigmoid"
     class_weight: Optional[str] = None
     random_state: int = 42
