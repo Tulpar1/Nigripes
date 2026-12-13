@@ -187,11 +187,17 @@ def predict_aligned_proba(model: Any, X: Any) -> np.ndarray:
     return aligned
 
 
-class ScalarPlattCalibrator:
-    """C#-portable per-class Platt Scaling on top of a raw classifier.
+def _prob_to_logit(p: np.ndarray) -> np.ndarray:
+    p_clip = np.clip(np.asarray(p, dtype=np.float64), 1e-6, 1.0 - 1e-6)
+    return np.log(p_clip / (1.0 - p_clip))
 
-    Matches the exact 3-line C# formula:
-        p_cal[c] = 1 / (1 + exp(a[c] * raw_prob[c] + b[c]))
+
+class ScalarPlattCalibrator:
+    """C#-portable per-class unregularized logit-space Platt Scaling on top of a raw classifier.
+
+    Matches the exact C# formula:
+        logit = MathF.Log(p_clip / (1f - p_clip));
+        p_cal[c] = 1f / (1f + MathF.Exp(a[c] * logit + b[c]));
     followed by sum normalization across classes [-1, 0, 1].
     """
 
@@ -208,10 +214,11 @@ class ScalarPlattCalibrator:
 
     def predict_proba(self, X: Any) -> np.ndarray:
         raw_aligned = predict_aligned_proba(self.base_model, X)
+        raw_logits = _prob_to_logit(raw_aligned)
         a = np.asarray(self.platt_a, dtype=np.float64)[None, :]
         b = np.asarray(self.platt_b, dtype=np.float64)[None, :]
-        logits = np.clip(a * raw_aligned + b, -60.0, 60.0)
-        p_cal = 1.0 / (1.0 + np.exp(logits))
+        z = np.clip(a * raw_logits + b, -60.0, 60.0)
+        p_cal = 1.0 / (1.0 + np.exp(z))
         row_sums = p_cal.sum(axis=1, keepdims=True)
         row_sums = np.where(row_sums <= 0.0, 1.0, row_sums)
         return p_cal / row_sums
@@ -223,27 +230,29 @@ def fit_calibrate_classifier(
     y_calib: np.ndarray,
     method: str = "sigmoid",
 ) -> ScalarPlattCalibrator:
-    """Fit per-class scalar Platt Scaling parameters (a[c], b[c]) on Calib slice.
+    """Fit unregularized logit-space per-class Platt Scaling (a[c], b[c]) on Calib slice.
 
-    Produces a C#-portable ScalarPlattCalibrator without wrapping LightGBM in
-    CalibratedClassifierCV, so the raw LGBMClassifier can be exported cleanly to ONNX.
+    Fitting on log-odds with C=1e6 avoids L2 slope shrinkage on bounded [0, 1] probabilities
+    and produces a C#-portable ScalarPlattCalibrator without wrapping LightGBM.
     """
     _ = method  # Scalar Platt Scaling (sigmoid) is portable to C#
     y_arr = np.asarray(y_calib, dtype=np.int64)
     raw_cal = predict_aligned_proba(base_model, X_calib)
+    raw_logits = _prob_to_logit(raw_cal)
 
     platt_a: list[float] = []
     platt_b: list[float] = []
     for col_idx, cls_val in enumerate(_CANONICAL_CLASSES):
         y_bin = (y_arr == cls_val).astype(np.int64)
         if len(y_bin) < 2 or len(np.unique(y_bin)) < 2:
+            # Exact identity on logit space: 1 / (1 + exp(-logit(p))) == p
             platt_a.append(-1.0)
-            platt_b.append(0.5)
+            platt_b.append(0.0)
             continue
-        lr = LogisticRegression(C=1.0, max_iter=300)
-        lr.fit(raw_cal[:, [col_idx]], y_bin)
-        # sklearn sigmoid: 1 / (1 + exp(-(coef * p + intercept)))
-        # C# formula:      1 / (1 + exp(a * p + b)) => a = -coef, b = -intercept
+        lr = LogisticRegression(C=1e6, max_iter=500)
+        lr.fit(raw_logits[:, [col_idx]], y_bin)
+        # sklearn sigmoid: 1 / (1 + exp(-(coef * logit + intercept)))
+        # C# formula:      1 / (1 + exp(a * logit + b)) => a = -coef, b = -intercept
         platt_a.append(float(-lr.coef_[0, 0]))
         platt_b.append(float(-lr.intercept_[0]))
 
@@ -593,8 +602,9 @@ def export_csharp_bundle(
         "feature_names": feature_names,
         "num_features": len(feature_names),
         "one_hot_vocab": bundle.get("one_hot_vocab", {}),
+        "platt_input_space": "logit",
         "platt_a": [float(v) for v in bundle.get("platt_a", [-1.0, -1.0, -1.0])],
-        "platt_b": [float(v) for v in bundle.get("platt_b", [0.5, 0.5, 0.5])],
+        "platt_b": [float(v) for v in bundle.get("platt_b", [0.0, 0.0, 0.0])],
         "pos_proto_vec": (
             np.asarray(pos_proto_vec, dtype=np.float32).tolist()
             if pos_proto_vec is not None

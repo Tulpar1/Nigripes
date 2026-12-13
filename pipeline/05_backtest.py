@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import json
 import math
 from pathlib import Path
@@ -10,6 +10,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from sklearn.metrics import roc_auc_score
 
 from pipeline.config_loader import BacktestConfig
 
@@ -25,6 +26,9 @@ class BacktestMetrics:
     max_drawdown: float
     total_return: float
     fold_profit_factors: dict[int, float]
+    roc_auc_up: float = 0.5
+    p_up_p90: float = 0.0
+    p_up_max: float = 0.0
 
 
 @dataclass
@@ -32,6 +36,7 @@ class AblationReport:
     results: dict[str, BacktestMetrics]
     gate_passed: bool
     gate_reasons: list[str]
+    threshold_sweep: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
 
 def _ensure_utc_ns(series: pd.Series) -> pd.Series:
@@ -318,6 +323,15 @@ def simulate_head_backtest(
         for fid, grp in filled.groupby("fold_id", sort=True):
             fold_pfs[int(fid)] = _compute_profit_factor(grp["net_return"].to_numpy(dtype=np.float64))
 
+    p_up_all = oof_df["p_up"].to_numpy(dtype=np.float64)
+    p_up_p90 = float(np.percentile(p_up_all, 90)) if len(p_up_all) > 0 else 0.0
+    p_up_max = float(np.max(p_up_all)) if len(p_up_all) > 0 else 0.0
+    roc_auc_up = 0.5
+    if "y_true" in oof_df.columns and len(oof_df) > 1:
+        y_up_bin = (oof_df["y_true"].to_numpy(dtype=np.int64) == 1).astype(np.int64)
+        if len(np.unique(y_up_bin)) == 2:
+            roc_auc_up = float(roc_auc_score(y_up_bin, p_up_all))
+
     metrics = BacktestMetrics(
         n_signals=n_signals,
         n_trades=n_trades,
@@ -328,6 +342,9 @@ def simulate_head_backtest(
         max_drawdown=max_drawdown,
         total_return=total_return,
         fold_profit_factors=fold_pfs,
+        roc_auc_up=roc_auc_up,
+        p_up_p90=p_up_p90,
+        p_up_max=p_up_max,
     )
     return metrics, trades_df
 
@@ -338,9 +355,13 @@ def run_ablation_backtest(
     horizon_bars: int,
     cfg: BacktestConfig,
     eod_cap_time: str = "17:55",
+    sweep_taus: tuple[float, ...] = (0.35, 0.40, 0.45, 0.50, 0.55, 0.65),
 ) -> AblationReport:
-    """Run pessimistic backtest on all 3 ablation baselines and evaluate Go/No-Go gate."""
+    """Run pessimistic backtest on all 3 ablation baselines, threshold sweep, and Go/No-Go gate."""
     metrics_by_variant: dict[str, BacktestMetrics] = {}
+    sweep_by_variant: dict[str, list[dict[str, Any]]] = {}
+    tau_grid = sorted(set(float(t) for t in sweep_taus) | {float(cfg.min_confidence_tau)})
+
     for variant in ("tech_only", "nlp_macro_only", "full_hybrid"):
         wf_res = ablation_results[variant]
         metrics, _trades = simulate_head_backtest(
@@ -351,6 +372,29 @@ def run_ablation_backtest(
             eod_cap_time=eod_cap_time,
         )
         metrics_by_variant[variant] = metrics
+
+        rows: list[dict[str, Any]] = []
+        for tau in tau_grid:
+            sweep_cfg = cfg.model_copy(update={"min_confidence_tau": tau})
+            sm, _ = simulate_head_backtest(
+                oof_df=wf_res.oof_df,
+                ohlcv_df=ohlcv_df,
+                horizon_bars=horizon_bars,
+                cfg=sweep_cfg,
+                eod_cap_time=eod_cap_time,
+            )
+            rows.append(
+                {
+                    "tau": tau,
+                    "n_signals": sm.n_signals,
+                    "n_trades": sm.n_trades,
+                    "precision": sm.precision,
+                    "profit_factor": sm.profit_factor,
+                    "sharpe_ratio": sm.sharpe_ratio,
+                    "total_return": sm.total_return,
+                }
+            )
+        sweep_by_variant[variant] = rows
 
     tech_m = metrics_by_variant["tech_only"]
     full_m = metrics_by_variant["full_hybrid"]
@@ -385,18 +429,19 @@ def run_ablation_backtest(
         results=metrics_by_variant,
         gate_passed=bool(cond1 and cond2 and cond3),
         gate_reasons=reasons,
+        threshold_sweep=sweep_by_variant,
     )
 
 
 def format_ablation_markdown(report: AblationReport) -> str:
-    """Render AblationReport as a readable Markdown table + Go/No-Go verdict."""
+    """Render AblationReport as a readable Markdown table + threshold sweep + Go/No-Go verdict."""
     lines = [
         "# Phase 1 MVP — 3-Way Ablation Backtest Report",
         "",
         f"**Go/No-Go Gate:** `{'PASSED' if report.gate_passed else 'FAILED'}`",
         "",
-        "| Variant | Signals | Trades | Missed (Limit Lock) | Precision | Profit Factor | Sharpe | Max DD | Total Return |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Variant | ROC-AUC (UP) | P_up P90 / Max | Signals | Trades | Missed | Precision | Profit Factor | Sharpe | Max DD | Total Return |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for variant in ("tech_only", "nlp_macro_only", "full_hybrid"):
         if variant not in report.results:
@@ -404,13 +449,30 @@ def format_ablation_markdown(report: AblationReport) -> str:
         m = report.results[variant]
         pf_str = "inf" if math.isinf(m.profit_factor) else f"{m.profit_factor:.3f}"
         lines.append(
-            f"| `{variant}` | {m.n_signals} | {m.n_trades} | {m.n_missed_limit_lock} | "
+            f"| `{variant}` | {m.roc_auc_up:.3f} | {m.p_up_p90:.2f} / {m.p_up_max:.2f} | "
+            f"{m.n_signals} | {m.n_trades} | {m.n_missed_limit_lock} | "
             f"{m.precision:.2%} | {pf_str} | {m.sharpe_ratio:.3f} | {m.max_drawdown:.2%} | {m.total_return:.2%} |"
         )
     lines.append("")
     lines.append("## Gate Criteria")
     for reason in report.gate_reasons:
         lines.append(f"- {reason}")
+
+    if report.threshold_sweep:
+        lines.append("")
+        lines.append("## Threshold Sweep (`full_hybrid` vs `tech_only` vs `nlp_macro_only`)")
+        lines.append("")
+        lines.append("| Variant | tau | Signals | Trades | Precision | Profit Factor | Sharpe | Total Return |")
+        lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+        for variant in ("tech_only", "nlp_macro_only", "full_hybrid"):
+            for row in report.threshold_sweep.get(variant, []):
+                pf_val = float(row["profit_factor"])
+                pf_str = "inf" if math.isinf(pf_val) else f"{pf_val:.3f}"
+                lines.append(
+                    f"| `{variant}` | {row['tau']:.2f} | {row['n_signals']} | {row['n_trades']} | "
+                    f"{row['precision']:.2%} | {pf_str} | {row['sharpe_ratio']:.3f} | {row['total_return']:.2%} |"
+                )
+
     lines.append("")
     return "\n".join(lines)
 

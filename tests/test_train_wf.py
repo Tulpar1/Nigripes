@@ -321,9 +321,11 @@ def test_csharp_portable_one_hot_platt_and_bundle_export(tmp_path):
     py_probs = cal.predict_proba(X_sample_df)
 
     raw_probs = mod.predict_aligned_proba(bundle["model"], X_sample_df)
+    raw_clip = np.clip(raw_probs, 1e-6, 1.0 - 1e-6)
+    raw_logits = np.log(raw_clip / (1.0 - raw_clip))
     a = np.asarray(bundle["platt_a"], dtype=np.float64)
     b = np.asarray(bundle["platt_b"], dtype=np.float64)
-    cs_unnorm = 1.0 / (1.0 + np.exp(a * raw_probs + b))
+    cs_unnorm = 1.0 / (1.0 + np.exp(a * raw_logits + b))
     cs_probs = cs_unnorm / cs_unnorm.sum(axis=1, keepdims=True)
     assert np.allclose(py_probs, cs_probs, atol=1e-7)
 
