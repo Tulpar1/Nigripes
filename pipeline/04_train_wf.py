@@ -19,11 +19,13 @@ from pipeline.config_loader import TrainingConfig
 
 _CANONICAL_CLASSES = (-1, 0, 1)
 _CATEGORICAL_COLS = ("source", "disclosureClass")
+_ROUTINE_KAP_CLASSES = frozenset({"ODA_GENEL", "DIGER_KAP"})
 
 _TECH_PREFIXES = (
     "ret_",
     "vol_anomaly_",
     "rel_strength_",
+    "bench_ret_",
     "first_5m_",
 )
 _TECH_EXACT = {
@@ -31,9 +33,23 @@ _TECH_EXACT = {
     "atr_pct",
     "opening_gap_ratio",
 }
+_COMPACT_TECH_COLS = frozenset(
+    {
+        "vol_anomaly_20",
+        "ret_1h",
+        "rel_strength_1h",
+        "bench_ret_1h",
+        "bench_ret_1d",
+        "opening_gap_ratio",
+        "first_5m_ret",
+        "first_5m_vol_ratio",
+    }
+)
+_SHORT_ONLY_TECH_COLS = frozenset({"first_5m_ret", "first_5m_vol_ratio"})
 
 _NLP_MACRO_PREFIXES = (
     "zs_fin_",
+    "llm_",
     "overnight_news_",
     "tr_macro_",
     "global_macro_",
@@ -249,12 +265,18 @@ def fit_calibrate_classifier(
             platt_a.append(-1.0)
             platt_b.append(0.0)
             continue
-        lr = LogisticRegression(C=1e6, max_iter=500)
+        lr = LogisticRegression(C=1.0, max_iter=500)
         lr.fit(raw_logits[:, [col_idx]], y_bin)
-        # sklearn sigmoid: 1 / (1 + exp(-(coef * logit + intercept)))
-        # C# formula:      1 / (1 + exp(a * logit + b)) => a = -coef, b = -intercept
-        platt_a.append(float(-lr.coef_[0, 0]))
-        platt_b.append(float(-lr.intercept_[0]))
+        coef = float(lr.coef_[0, 0])
+        if coef <= 0.0:
+            # Monotonicity guard: never invert classifier ranking on noisy/small calibration folds.
+            platt_a.append(-1.0)
+            platt_b.append(0.0)
+        else:
+            # sklearn sigmoid: 1 / (1 + exp(-(coef * logit + intercept)))
+            # C# formula:      1 / (1 + exp(a * logit + b)) => a = -coef, b = -intercept
+            platt_a.append(float(-coef))
+            platt_b.append(float(-lr.intercept_[0]))
 
     return ScalarPlattCalibrator(base_model=base_model, platt_a=platt_a, platt_b=platt_b)
 
@@ -276,6 +298,93 @@ class _ConstantTextStacker:
 def _extract_down_up_probs(model: Any, X: np.ndarray) -> np.ndarray:
     aligned = predict_aligned_proba(model, X)
     return aligned[:, [0, 2]].astype(np.float32)
+
+
+class _GpuL2LogReg:
+    """Fast CUDA PyTorch L2-regularized Logistic Regression matching sklearn's exact objective & API."""
+
+    def __init__(self, C: float = 0.02, max_iter: int = 80) -> None:
+        self.C = float(C)
+        self.max_iter = int(max_iter)
+        self.classes_: np.ndarray = np.array([0, 1], dtype=np.int64)
+        self.coef_: np.ndarray = np.zeros((1, 1), dtype=np.float32)
+        self.intercept_: np.ndarray = np.zeros((1,), dtype=np.float32)
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> "_GpuL2LogReg":
+        import torch
+        import torch.nn.functional as F
+
+        classes = np.unique(y).astype(np.int64)
+        self.classes_ = classes
+        n_samples, n_features = X.shape
+        device = torch.device("cuda")
+        X_t = torch.as_tensor(X, dtype=torch.float32, device=device)
+
+        if len(classes) == 2:
+            y_bin = (y == classes[1]).astype(np.float32)
+            y_t = torch.as_tensor(y_bin, dtype=torch.float32, device=device)
+            w = torch.zeros(n_features, dtype=torch.float32, device=device, requires_grad=True)
+            b = torch.zeros(1, dtype=torch.float32, device=device, requires_grad=True)
+            reg_lambda = 1.0 / max(self.C, 1e-6)
+            opt = torch.optim.LBFGS([w, b], lr=1.0, max_iter=self.max_iter, line_search_fn="strong_wolfe")
+
+            def closure():
+                opt.zero_grad()
+                logits = X_t @ w + b
+                loss = F.binary_cross_entropy_with_logits(logits, y_t, reduction="sum")
+                loss = loss + 0.5 * reg_lambda * (w @ w)
+                loss.backward()
+                return loss
+
+            opt.step(closure)
+            self.coef_ = w.detach().cpu().numpy().reshape(1, -1).astype(np.float32)
+            self.intercept_ = b.detach().cpu().numpy().reshape(1).astype(np.float32)
+        else:
+            cls_to_idx = {int(c): i for i, c in enumerate(classes)}
+            y_idx = np.array([cls_to_idx[int(v)] for v in y], dtype=np.int64)
+            y_t = torch.as_tensor(y_idx, dtype=torch.long, device=device)
+            n_cls = len(classes)
+            W = torch.zeros((n_cls, n_features), dtype=torch.float32, device=device, requires_grad=True)
+            b = torch.zeros(n_cls, dtype=torch.float32, device=device, requires_grad=True)
+            reg_lambda = 1.0 / max(self.C, 1e-6)
+            opt = torch.optim.LBFGS([W, b], lr=1.0, max_iter=self.max_iter, line_search_fn="strong_wolfe")
+
+            def closure():
+                opt.zero_grad()
+                logits = X_t @ W.T + b
+                loss = F.cross_entropy(logits, y_t, reduction="sum")
+                loss = loss + 0.5 * reg_lambda * torch.sum(W * W)
+                loss.backward()
+                return loss
+
+            opt.step(closure)
+            self.coef_ = W.detach().cpu().numpy().astype(np.float32)
+            self.intercept_ = b.detach().cpu().numpy().astype(np.float32)
+        return self
+
+    def predict_proba(self, X: np.ndarray) -> np.ndarray:
+        X_arr = np.asarray(X, dtype=np.float64)
+        if len(self.classes_) == 2:
+            logits = X_arr @ self.coef_[0].astype(np.float64) + float(self.intercept_[0])
+            logits = np.clip(logits, -60.0, 60.0)
+            p1 = 1.0 / (1.0 + np.exp(-logits))
+            return np.column_stack([1.0 - p1, p1])
+        logits = X_arr @ self.coef_.astype(np.float64).T + self.intercept_.astype(np.float64)[None, :]
+        logits = logits - np.max(logits, axis=1, keepdims=True)
+        exps = np.exp(np.clip(logits, -60.0, 60.0))
+        return exps / np.sum(exps, axis=1, keepdims=True)
+
+
+def _make_text_logreg(C: float, random_state: int) -> Any:
+    """Use CUDA PyTorch L2 LogReg when GPU is available (10-20x faster on A100), else sklearn CPU."""
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            return _GpuL2LogReg(C=C, max_iter=80)
+    except Exception:
+        pass
+    return LogisticRegression(C=C, max_iter=500, random_state=random_state)
 
 
 def fit_oof_text_stacker(
@@ -307,19 +416,11 @@ def fit_oof_text_stacker(
                 oof_feats[val_idx, 0] = float(np.mean(y_tr == -1))
                 oof_feats[val_idx, 1] = float(np.mean(y_tr == 1))
                 continue
-            clf = LogisticRegression(
-                C=float(cfg.logreg_c),
-                max_iter=500,
-                random_state=int(cfg.random_state),
-            )
+            clf = _make_text_logreg(C=float(cfg.logreg_c), random_state=int(cfg.random_state))
             clf.fit(X_arr[tr_idx], y_tr)
             oof_feats[val_idx] = _extract_down_up_probs(clf, X_arr[val_idx])
 
-    full_clf = LogisticRegression(
-        C=float(cfg.logreg_c),
-        max_iter=500,
-        random_state=int(cfg.random_state),
-    )
+    full_clf = _make_text_logreg(C=float(cfg.logreg_c), random_state=int(cfg.random_state))
     full_clf.fit(X_arr, y_arr)
     return oof_feats, full_clf
 
@@ -371,10 +472,31 @@ def _prepare_feature_frame(
     return pd.DataFrame(cols_data, index=df_slice.index)
 
 
+class _BlendClassifier:
+    """50/50 probability ensemble of LightGBM + CatBoost with canonical class alignment."""
+
+    def __init__(self, lgbm_model: Any, cat_model: Any) -> None:
+        self.lgbm_model = lgbm_model
+        self.cat_model = cat_model
+        self.classes_ = np.array(_CANONICAL_CLASSES, dtype=np.int64)
+        self.booster_ = getattr(lgbm_model, "booster_", None)
+        if hasattr(lgbm_model, "feature_importances_"):
+            self.feature_importances_ = lgbm_model.feature_importances_
+
+    def predict_proba(self, X: Any) -> np.ndarray:
+        p_lgb = predict_aligned_proba(self.lgbm_model, X)
+        p_cat = predict_aligned_proba(self.cat_model, X)
+        p = 0.5 * p_lgb + 0.5 * p_cat
+        row_sums = p.sum(axis=1, keepdims=True)
+        row_sums = np.where(row_sums <= 0.0, 1.0, row_sums)
+        return p / row_sums
+
+
 def _fit_lgbm_classifier(
     X_train: pd.DataFrame,
     y_train: np.ndarray,
     cfg: TrainingConfig,
+    sample_weight: np.ndarray | None = None,
 ) -> Any:
     unique_classes = np.unique(y_train)
     if len(unique_classes) < 2:
@@ -394,7 +516,7 @@ def _fit_lgbm_classifier(
         "reg_lambda": float(cfg.lgbm_reg_lambda),
         "class_weight": cfg.class_weight,
         "random_state": int(cfg.random_state),
-        "n_jobs": 1,
+        "n_jobs": -1,
         "verbose": -1,
     }
     if len(unique_classes) == 2:
@@ -404,7 +526,28 @@ def _fit_lgbm_classifier(
         params["num_class"] = len(unique_classes)
 
     model = lgb.LGBMClassifier(**params)
-    model.fit(X_train, y_train)
+    model.fit(X_train, y_train, sample_weight=sample_weight)
+
+    if cfg.use_catboost_ensemble:
+        try:
+            from catboost import CatBoostClassifier
+
+            cb_loss = "Logloss" if len(unique_classes) == 2 else "MultiClass"
+            cb = CatBoostClassifier(
+                iterations=max(120, int(cfg.lgbm_n_estimators)),
+                depth=min(4, max(3, int(cfg.lgbm_max_depth))),
+                learning_rate=float(cfg.lgbm_learning_rate),
+                l2_leaf_reg=max(5.0, float(cfg.lgbm_reg_lambda) * 2.0),
+                loss_function=cb_loss,
+                random_seed=int(cfg.random_state),
+                thread_count=-1,
+                verbose=0,
+            )
+            cb.fit(X_train, y_train, sample_weight=sample_weight)
+            return _BlendClassifier(lgbm_model=model, cat_model=cb)
+        except Exception:
+            pass
+
     return model
 
 
@@ -417,13 +560,41 @@ def train_ablation_suite(
 ) -> dict[str, WalkForwardResult]:
     """Train all 3 mandatory ablation variants ('tech_only', 'nlp_macro_only', 'full_hybrid') via Walk-Forward."""
     work = df.copy()
+    if cfg.exclude_routine_kap and "disclosureClass" in work.columns:
+        is_routine = work["disclosureClass"].astype(str).isin(_ROUTINE_KAP_CLASSES)
+        if "llm_is_catalyst" in work.columns and "llm_materiality" in work.columns:
+            # Keep only events that Qwen2.5-7B rated as material (>=1) or a true catalyst (==1)
+            is_llm_cat = pd.to_numeric(work["llm_is_catalyst"], errors="coerce").fillna(0.0) >= 0.5
+            is_llm_mat = pd.to_numeric(work["llm_materiality"], errors="coerce").fillna(0.0) >= 1.0
+            work = work.loc[is_llm_cat | is_llm_mat].copy()
+        elif "llm_is_catalyst" in work.columns:
+            is_llm_cat = pd.to_numeric(work["llm_is_catalyst"], errors="coerce").fillna(0.0) >= 0.5
+            work = work.loc[(~is_routine) | is_llm_cat].copy()
+        else:
+            work = work.loc[~is_routine].copy()
     work[time_col] = _ensure_utc_ns(work[time_col])
     work[label_end_col] = _ensure_utc_ns(work[label_end_col])
     work = work.sort_values(time_col, ascending=True, kind="mergesort").reset_index(drop=True)
 
     folds = generate_walk_forward_splits(work[time_col], work[label_end_col], cfg)
     tech_base_cols, nlp_macro_base_cols = _select_base_feature_columns(work)
+    if cfg.compact_tech_features:
+        tech_base_cols = [c for c in tech_base_cols if c in _COMPACT_TECH_COLS]
+        if target_col.endswith("_mid"):
+            tech_base_cols = [c for c in tech_base_cols if c not in _SHORT_ONLY_TECH_COLS]
+    if cfg.drop_raw_macro_counts:
+        nlp_macro_base_cols = [c for c in nlp_macro_base_cols if "_count_" not in c]
     emb_matrix = _extract_embedding_matrix(work)
+
+    # Precompute López de Prado return-magnitude sample weights if enabled
+    ret_weight_col = (
+        "realized_alpha_short" if target_col.endswith("_short") else "realized_alpha_mid"
+    )
+    if cfg.use_return_sample_weights and ret_weight_col in work.columns:
+        raw_ret = pd.to_numeric(work[ret_weight_col], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+        all_sample_weights: np.ndarray | None = np.clip(np.abs(raw_ret), 0.002, 0.05)
+    else:
+        all_sample_weights = None
 
     variant_configs = {
         "tech_only": (tech_base_cols, False),
@@ -514,11 +685,44 @@ def train_ablation_suite(
                         extra_cal[col_name] = pca_cal[:, k]
                         extra_te[col_name] = pca_te[:, k]
 
+            # Explicit LLM x Price/Volume synergy interaction features for full_hybrid
+            if variant_name == "full_hybrid" and "llm_direction" in work.columns:
+                def _add_synergy(slice_df: pd.DataFrame, target_dict: dict[str, np.ndarray]) -> None:
+                    l_dir = pd.to_numeric(slice_df["llm_direction"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+                    l_imp = (
+                        pd.to_numeric(slice_df["llm_impact_signed"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+                        if "llm_impact_signed" in slice_df.columns
+                        else l_dir
+                    )
+                    if "vol_anomaly_20" in tech_base_cols and "vol_anomaly_20" in slice_df.columns:
+                        vol = np.clip(
+                            pd.to_numeric(slice_df["vol_anomaly_20"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32),
+                            0.0,
+                            20.0,
+                        )
+                        target_dict["syn_llm_imp_x_vol"] = (l_imp * np.log1p(vol)).astype(np.float32)
+                    if "first_5m_ret" in tech_base_cols and "first_5m_ret" in slice_df.columns:
+                        f5 = pd.to_numeric(slice_df["first_5m_ret"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+                        target_dict["syn_llm_dir_x_first5m"] = (l_dir * f5).astype(np.float32)
+                    if "opening_gap_ratio" in tech_base_cols and "opening_gap_ratio" in slice_df.columns:
+                        gap = pd.to_numeric(slice_df["opening_gap_ratio"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+                        target_dict["syn_llm_dir_x_gap"] = (l_dir * gap).astype(np.float32)
+
+                _add_synergy(work.iloc[tr_idx], extra_tr)
+                _add_synergy(work.iloc[cal_idx], extra_cal)
+                _add_synergy(work.iloc[te_idx], extra_te)
+
             X_tr = _prepare_feature_frame(work.iloc[tr_idx], base_cols, extra_tr, cat_levels)
             X_cal = _prepare_feature_frame(work.iloc[cal_idx], base_cols, extra_cal, cat_levels)
             X_te = _prepare_feature_frame(work.iloc[te_idx], base_cols, extra_te, cat_levels)
 
-            base_model = _fit_lgbm_classifier(X_tr, y_tr, cfg)
+            tr_weights: np.ndarray | None = None
+            if all_sample_weights is not None:
+                w_tr = all_sample_weights[tr_idx]
+                w_mean = float(np.mean(w_tr))
+                tr_weights = (w_tr / w_mean) if w_mean > 0.0 else None
+
+            base_model = _fit_lgbm_classifier(X_tr, y_tr, cfg, sample_weight=tr_weights)
             calibrator = fit_calibrate_classifier(
                 base_model,
                 X_cal,
@@ -547,6 +751,16 @@ def train_ablation_suite(
                         te_slice["disclosureClass"].astype(str).to_numpy()
                         if "disclosureClass" in te_slice.columns
                         else np.full(len(te_idx), "UNKNOWN", dtype=object)
+                    ),
+                    "llm_is_catalyst": (
+                        pd.to_numeric(te_slice["llm_is_catalyst"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+                        if "llm_is_catalyst" in te_slice.columns
+                        else np.zeros(len(te_idx), dtype=np.float32)
+                    ),
+                    "llm_materiality": (
+                        pd.to_numeric(te_slice["llm_materiality"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+                        if "llm_materiality" in te_slice.columns
+                        else np.zeros(len(te_idx), dtype=np.float32)
                     ),
                     "p_down": test_probs[:, 0].astype(np.float32),
                     "p_neutral": test_probs[:, 1].astype(np.float32),

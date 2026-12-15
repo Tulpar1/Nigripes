@@ -29,6 +29,11 @@ class BacktestMetrics:
     roc_auc_up: float = 0.5
     p_up_p90: float = 0.0
     p_up_max: float = 0.0
+    avg_win: float = 0.0
+    avg_loss: float = 0.0
+    tp_rate: float = 0.0
+    sl_rate: float = 0.0
+    horizon_rate: float = 0.0
 
 
 _HIGH_IMPACT_KAP_CLASSES = frozenset(
@@ -42,7 +47,10 @@ class AblationReport:
     gate_passed: bool
     gate_reasons: list[str]
     threshold_sweep: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    rank_decile_sweep: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     catalyst_breakdown: dict[str, dict[str, Any]] = field(default_factory=dict)
+    llm_catalyst_breakdown: dict[str, dict[str, Any]] = field(default_factory=dict)
+    feature_importances: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
 
 def _ensure_utc_ns(series: pd.Series) -> pd.Series:
@@ -88,6 +96,38 @@ def _compute_sharpe(returns: np.ndarray) -> float:
     return float(np.mean(returns) / std * math.sqrt(len(returns)))
 
 
+def build_ticker_bars_index(
+    ohlcv_df: pd.DataFrame,
+    tz_name: str = "Europe/Istanbul",
+) -> dict[str, dict[str, np.ndarray]]:
+    """Pre-index OHLCV bars per ticker once so repeated tau sweeps never re-copy/sort 10M rows."""
+    if len(ohlcv_df) == 0:
+        return {}
+    ohlcv_work = ohlcv_df[["ticker", "timestamp", "high", "low", "close"]].copy()
+    ohlcv_work["timestamp"] = _ensure_utc_ns(ohlcv_work["timestamp"])
+    ohlcv_work = ohlcv_work.sort_values(["ticker", "timestamp"], kind="mergesort")
+
+    ticker_bars: dict[str, dict[str, np.ndarray]] = {}
+    for ticker, grp in ohlcv_work.groupby("ticker", sort=False):
+        ts_ns = grp["timestamp"].astype("int64").to_numpy()
+        local_dt = grp["timestamp"].dt.tz_convert(tz_name)
+        local_dates = local_dt.dt.date.to_numpy()
+        local_sec = (
+            local_dt.dt.hour.to_numpy() * 3600
+            + local_dt.dt.minute.to_numpy() * 60
+            + local_dt.dt.second.to_numpy()
+        )
+        ticker_bars[str(ticker)] = {
+            "ts_ns": ts_ns,
+            "local_dates": local_dates,
+            "local_sec": local_sec,
+            "high": grp["high"].to_numpy(dtype=np.float64),
+            "low": grp["low"].to_numpy(dtype=np.float64),
+            "close": grp["close"].to_numpy(dtype=np.float64),
+        }
+    return ticker_bars
+
+
 def simulate_head_backtest(
     oof_df: pd.DataFrame,
     ohlcv_df: pd.DataFrame,
@@ -95,6 +135,7 @@ def simulate_head_backtest(
     cfg: BacktestConfig,
     eod_cap_time: str = "17:55",
     tz_name: str = "Europe/Istanbul",
+    ticker_bars: dict[str, dict[str, np.ndarray]] | None = None,
 ) -> tuple[BacktestMetrics, pd.DataFrame]:
     """Run bar-by-bar pessimistic BIST backtest on OOF walk-forward predictions."""
     trade_cols = [
@@ -125,31 +166,9 @@ def simulate_head_backtest(
         )
         return empty_metrics, pd.DataFrame(columns=trade_cols)
 
-    # Index OHLCV by ticker for fast chronological scanning
-    ohlcv_work = ohlcv_df.copy()
-    ohlcv_work["timestamp"] = _ensure_utc_ns(ohlcv_work["timestamp"])
-    ohlcv_work = ohlcv_work.sort_values(["ticker", "timestamp"], kind="mergesort")
-
-    ticker_bars: dict[str, dict[str, np.ndarray]] = {}
     eod_cap_sec = _parse_hhmm_seconds(eod_cap_time)
-
-    for ticker, grp in ohlcv_work.groupby("ticker", sort=False):
-        ts_ns = grp["timestamp"].astype("int64").to_numpy()
-        local_dt = grp["timestamp"].dt.tz_convert(tz_name)
-        local_dates = local_dt.dt.date.to_numpy()
-        local_sec = (
-            local_dt.dt.hour.to_numpy() * 3600
-            + local_dt.dt.minute.to_numpy() * 60
-            + local_dt.dt.second.to_numpy()
-        )
-        ticker_bars[str(ticker)] = {
-            "ts_ns": ts_ns,
-            "local_dates": local_dates,
-            "local_sec": local_sec,
-            "high": grp["high"].to_numpy(dtype=np.float64),
-            "low": grp["low"].to_numpy(dtype=np.float64),
-            "close": grp["close"].to_numpy(dtype=np.float64),
-        }
+    if ticker_bars is None:
+        ticker_bars = build_ticker_bars_index(ohlcv_df, tz_name=tz_name)
 
     oof_work = oof_df.copy()
     oof_work["entry_ts"] = _ensure_utc_ns(oof_work["entry_ts"])
@@ -323,6 +342,17 @@ def simulate_head_backtest(
     sharpe_ratio = _compute_sharpe(net_rets)
     max_drawdown = _compute_max_drawdown(net_rets)
     total_return = float(np.prod(1.0 + net_rets) - 1.0) if n_trades > 0 else 0.0
+    wins = net_rets[net_rets > 0.0]
+    losses = net_rets[net_rets < 0.0]
+    avg_win = float(np.mean(wins)) if len(wins) > 0 else 0.0
+    avg_loss = float(np.mean(losses)) if len(losses) > 0 else 0.0
+    if n_trades > 0:
+        reasons_arr = filled["exit_reason"].astype(str).to_numpy()
+        tp_rate = float(np.mean(reasons_arr == "tp"))
+        sl_rate = float(np.mean(reasons_arr == "sl"))
+        horizon_rate = float(np.mean(reasons_arr == "horizon"))
+    else:
+        tp_rate = sl_rate = horizon_rate = 0.0
 
     fold_pfs: dict[int, float] = {}
     if n_trades > 0:
@@ -351,8 +381,50 @@ def simulate_head_backtest(
         roc_auc_up=roc_auc_up,
         p_up_p90=p_up_p90,
         p_up_max=p_up_max,
+        avg_win=avg_win,
+        avg_loss=avg_loss,
+        tp_rate=tp_rate,
+        sl_rate=sl_rate,
+        horizon_rate=horizon_rate,
     )
     return metrics, trades_df
+
+
+def _extract_top_feature_importances(
+    bundle: dict[str, Any] | None,
+    top_k: int = 10,
+) -> list[dict[str, Any]]:
+    """Extract top-k feature importances (gain preferred) from the final fold LightGBM model."""
+    if not bundle:
+        return []
+    model = bundle.get("model")
+    fnames = list(bundle.get("feature_names", []))
+    if model is None or not fnames:
+        return []
+
+    raw_imp: np.ndarray | None = None
+    booster = getattr(model, "booster_", None)
+    if booster is not None:
+        try:
+            raw_imp = np.asarray(booster.feature_importance(importance_type="gain"), dtype=np.float64)
+        except Exception:
+            raw_imp = None
+    if raw_imp is None and hasattr(model, "feature_importances_"):
+        raw_imp = np.asarray(getattr(model, "feature_importances_"), dtype=np.float64)
+    if raw_imp is None or len(raw_imp) != len(fnames):
+        return []
+
+    total = float(raw_imp.sum())
+    pairs = sorted(zip(fnames, raw_imp.tolist()), key=lambda x: x[1], reverse=True)[:top_k]
+    return [
+        {
+            "feature": str(name),
+            "importance": float(val),
+            "share": float(val / total) if total > 1e-12 else 0.0,
+        }
+        for name, val in pairs
+        if val > 0.0
+    ]
 
 
 def run_ablation_backtest(
@@ -361,22 +433,33 @@ def run_ablation_backtest(
     horizon_bars: int,
     cfg: BacktestConfig,
     eod_cap_time: str = "17:55",
-    sweep_taus: tuple[float, ...] = (0.35, 0.40, 0.45, 0.50, 0.55, 0.65),
+    sweep_taus: tuple[float, ...] = (0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55),
 ) -> AblationReport:
     """Run pessimistic backtest on all 3 ablation baselines, threshold sweep, and Go/No-Go gate."""
     metrics_by_variant: dict[str, BacktestMetrics] = {}
     sweep_by_variant: dict[str, list[dict[str, Any]]] = {}
+    rank_by_variant: dict[str, list[dict[str, Any]]] = {}
     catalyst_by_variant: dict[str, dict[str, Any]] = {}
+    llm_catalyst_by_variant: dict[str, dict[str, Any]] = {}
+    importances_by_variant: dict[str, list[dict[str, Any]]] = {}
     tau_grid = sorted(set(float(t) for t in sweep_taus) | {float(cfg.min_confidence_tau)})
+
+    # Pre-index OHLCV ONCE for all variants & tau sweeps (30x faster on 10M rows)
+    shared_ticker_bars = build_ticker_bars_index(ohlcv_df)
 
     for variant in ("tech_only", "nlp_macro_only", "full_hybrid"):
         wf_res = ablation_results[variant]
+        importances_by_variant[variant] = _extract_top_feature_importances(
+            getattr(wf_res, "final_bundle", None),
+            top_k=10,
+        )
         metrics, _trades = simulate_head_backtest(
             oof_df=wf_res.oof_df,
             ohlcv_df=ohlcv_df,
             horizon_bars=horizon_bars,
             cfg=cfg,
             eod_cap_time=eod_cap_time,
+            ticker_bars=shared_ticker_bars,
         )
         metrics_by_variant[variant] = metrics
 
@@ -392,6 +475,7 @@ def run_ablation_backtest(
                 horizon_bars=horizon_bars,
                 cfg=cat_cfg,
                 eod_cap_time=eod_cap_time,
+                ticker_bars=shared_ticker_bars,
             )
             catalyst_by_variant[variant] = {
                 "n_events": int(len(cat_df)),
@@ -400,6 +484,33 @@ def run_ablation_backtest(
                 "precision_at_045": cat_m.precision,
                 "profit_factor_at_045": cat_m.profit_factor,
             }
+
+        # Qwen2.5-7B High-Impact Catalyst breakdown (llm_is_catalyst == 1 & llm_materiality >= 2)
+        if (
+            "llm_is_catalyst" in wf_res.oof_df.columns
+            and "llm_materiality" in wf_res.oof_df.columns
+            and len(wf_res.oof_df) > 0
+        ):
+            llm_cat_df = wf_res.oof_df[
+                (wf_res.oof_df["llm_is_catalyst"] >= 0.5)
+                & (wf_res.oof_df["llm_materiality"] >= 2.0)
+            ]
+            if len(llm_cat_df) > 0:
+                llm_m, _ = simulate_head_backtest(
+                    oof_df=llm_cat_df,
+                    ohlcv_df=ohlcv_df,
+                    horizon_bars=horizon_bars,
+                    cfg=cfg,
+                    eod_cap_time=eod_cap_time,
+                    ticker_bars=shared_ticker_bars,
+                )
+                llm_catalyst_by_variant[variant] = {
+                    "n_events": int(len(llm_cat_df)),
+                    "roc_auc_up": llm_m.roc_auc_up,
+                    "n_trades": llm_m.n_trades,
+                    "precision": llm_m.precision,
+                    "profit_factor": llm_m.profit_factor,
+                }
 
         rows: list[dict[str, Any]] = []
         for tau in tau_grid:
@@ -410,6 +521,7 @@ def run_ablation_backtest(
                 horizon_bars=horizon_bars,
                 cfg=sweep_cfg,
                 eod_cap_time=eod_cap_time,
+                ticker_bars=shared_ticker_bars,
             )
             rows.append(
                 {
@@ -423,6 +535,36 @@ def run_ablation_backtest(
                 }
             )
         sweep_by_variant[variant] = rows
+
+        # Per-fold Top-Q% rank evaluation (immune to calibration drift across regimes)
+        rank_rows: list[dict[str, Any]] = []
+        if len(wf_res.oof_df) > 0:
+            zero_tau_cfg = cfg.model_copy(update={"min_confidence_tau": 0.0})
+            for top_q in (0.05, 0.10, 0.20):
+                selected_parts = []
+                for _fid, grp in wf_res.oof_df.groupby("fold_id", sort=True):
+                    k = max(1, int(math.ceil(len(grp) * top_q)))
+                    selected_parts.append(grp.nlargest(k, "p_up"))
+                top_df = pd.concat(selected_parts, ignore_index=True) if selected_parts else wf_res.oof_df.iloc[0:0]
+                rm, _ = simulate_head_backtest(
+                    oof_df=top_df,
+                    ohlcv_df=ohlcv_df,
+                    horizon_bars=horizon_bars,
+                    cfg=zero_tau_cfg,
+                    eod_cap_time=eod_cap_time,
+                    ticker_bars=shared_ticker_bars,
+                )
+                rank_rows.append(
+                    {
+                        "top_pct": int(round(top_q * 100)),
+                        "n_trades": rm.n_trades,
+                        "precision": rm.precision,
+                        "profit_factor": rm.profit_factor,
+                        "sharpe_ratio": rm.sharpe_ratio,
+                        "total_return": rm.total_return,
+                    }
+                )
+        rank_by_variant[variant] = rank_rows
 
     tech_m = metrics_by_variant["tech_only"]
     full_m = metrics_by_variant["full_hybrid"]
@@ -458,7 +600,10 @@ def run_ablation_backtest(
         gate_passed=bool(cond1 and cond2 and cond3),
         gate_reasons=reasons,
         threshold_sweep=sweep_by_variant,
+        rank_decile_sweep=rank_by_variant,
         catalyst_breakdown=catalyst_by_variant,
+        llm_catalyst_breakdown=llm_catalyst_by_variant,
+        feature_importances=importances_by_variant,
     )
 
 
@@ -483,6 +628,20 @@ def format_ablation_markdown(report: AblationReport) -> str:
             f"{m.precision:.2%} | {pf_str} | {m.sharpe_ratio:.3f} | {m.max_drawdown:.2%} | {m.total_return:.2%} |"
         )
     lines.append("")
+    lines.append("## Exit Diagnostics (Avg Win/Loss & TP/SL/Horizon Share)")
+    lines.append("")
+    lines.append("| Variant | Avg Win | Avg Loss | TP % | SL % | Horizon % |")
+    lines.append("| --- | ---: | ---: | ---: | ---: | ---: |")
+    for variant in ("tech_only", "nlp_macro_only", "full_hybrid"):
+        if variant not in report.results:
+            continue
+        m = report.results[variant]
+        lines.append(
+            f"| `{variant}` | {m.avg_win:+.2%} | {m.avg_loss:+.2%} | "
+            f"{m.tp_rate:.1%} | {m.sl_rate:.1%} | {m.horizon_rate:.1%} |"
+        )
+
+    lines.append("")
     lines.append("## Gate Criteria")
     for reason in report.gate_reasons:
         lines.append(f"- {reason}")
@@ -502,6 +661,21 @@ def format_ablation_markdown(report: AblationReport) -> str:
                     f"{row['precision']:.2%} | {pf_str} | {row['sharpe_ratio']:.3f} | {row['total_return']:.2%} |"
                 )
 
+    if report.rank_decile_sweep and any(report.rank_decile_sweep.values()):
+        lines.append("")
+        lines.append("## Per-Fold Top-Rank Evaluation (Top 5% / 10% / 20% by `p_up`)")
+        lines.append("")
+        lines.append("| Variant | Top % | Trades | Precision | Profit Factor | Sharpe | Total Return |")
+        lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+        for variant in ("tech_only", "nlp_macro_only", "full_hybrid"):
+            for row in report.rank_decile_sweep.get(variant, []):
+                pf_val = float(row["profit_factor"])
+                pf_str = "inf" if math.isinf(pf_val) else f"{pf_val:.3f}"
+                lines.append(
+                    f"| `{variant}` | Top {row['top_pct']}% | {row['n_trades']} | "
+                    f"{row['precision']:.2%} | {pf_str} | {row['sharpe_ratio']:.3f} | {row['total_return']:.2%} |"
+                )
+
     if report.catalyst_breakdown:
         lines.append("")
         lines.append("## High-Impact KAP Catalyst Breakdown (`YENI_IS`, `FINANSAL_RAPOR`, `TEMETTU`, `SERMAYE`)")
@@ -518,6 +692,39 @@ def format_ablation_markdown(report: AblationReport) -> str:
                 f"| `{variant}` | {cb['n_events']} | {cb['roc_auc_up']:.3f} | "
                 f"{cb['n_trades_at_045']} | {cb['precision_at_045']:.2%} | {pf_str} |"
             )
+
+    if report.llm_catalyst_breakdown:
+        lines.append("")
+        lines.append("## Qwen2.5-7B High-Impact Catalyst Breakdown (`llm_is_catalyst=1 & llm_materiality>=2`)")
+        lines.append("")
+        lines.append("| Variant | LLM Catalyst Events | ROC-AUC (UP) | Trades | Precision | PF |")
+        lines.append("| --- | ---: | ---: | ---: | ---: | ---: |")
+        for variant in ("tech_only", "nlp_macro_only", "full_hybrid"):
+            if variant not in report.llm_catalyst_breakdown:
+                continue
+            lb = report.llm_catalyst_breakdown[variant]
+            pf_val = float(lb["profit_factor"])
+            pf_str = "inf" if math.isinf(pf_val) else f"{pf_val:.3f}"
+            lines.append(
+                f"| `{variant}` | {lb['n_events']} | {lb['roc_auc_up']:.3f} | "
+                f"{lb['n_trades']} | {lb['precision']:.2%} | {pf_str} |"
+            )
+
+    if report.feature_importances and any(report.feature_importances.values()):
+        lines.append("")
+        lines.append("## Top-10 Feature Importances (Last Fold, Gain)")
+        for variant in ("tech_only", "nlp_macro_only", "full_hybrid"):
+            items = report.feature_importances.get(variant, [])
+            if not items:
+                continue
+            lines.append("")
+            lines.append(f"### `{variant}`")
+            lines.append("| Feature | Gain | Share |")
+            lines.append("| --- | ---: | ---: |")
+            for item in items:
+                lines.append(
+                    f"| `{item['feature']}` | {item['importance']:.2f} | {item['share']:.1%} |"
+                )
 
     lines.append("")
     return "\n".join(lines)
@@ -550,6 +757,7 @@ def save_ablation_report(report: AblationReport, output_dir: Path) -> tuple[Path
             "gate_passed": report.gate_passed,
             "gate_reasons": report.gate_reasons,
             "results": {k: asdict(v) for k, v in report.results.items()},
+            "feature_importances": report.feature_importances,
         }
     )
     json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")

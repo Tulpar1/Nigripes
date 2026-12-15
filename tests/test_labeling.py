@@ -186,10 +186,63 @@ def test_min_barrier_floor_applied():
     out = mod.label_multi_horizon(events, ohlcv, channel="intraday", cfg=cfg)
     assert len(out) == 1
     row = out.iloc[0]
-    assert row["tp_pct"] == pytest.approx(0.008, rel=1e-6)
+    # Asymmetric floor preserves tp_atr_mult : sl_atr_mult R:R ratio (1.5*0.008=0.012 vs 1.0*0.008=0.008)
+    assert row["tp_pct"] == pytest.approx(0.012, rel=1e-6)
     assert row["sl_pct"] == pytest.approx(0.008, rel=1e-6)
     assert row["y_short"] == 0
     assert row["y_mid"] == 0
+
+
+def test_absolute_label_mode_ignores_benchmark_drag():
+    mod = _get_labeling_module()
+    cfg = LabelingConfig(
+        short_horizon_bars=3,
+        mid_horizon_bars=12,
+        tp_atr_mult=2.0,
+        sl_atr_mult=1.0,
+        min_barrier_pct=0.010,
+        eod_cap_time="17:55",
+        label_mode="absolute",
+    )
+
+    ohlcv = _make_day_ohlcv(
+        ["2025-01-02"],
+        tickers=("ABS_UP", "ABS_DOWN", "XU100"),
+        base_prices={"ABS_UP": 100.0, "ABS_DOWN": 100.0, "XU100": 10000.0},
+    )
+    # Stock rises +2.5% AND XU100 rises +2.5%: alpha=0%, but absolute=+2.5% >= tp_pct (2.0%) -> y_short == +1
+    _set_bar(ohlcv, "ABS_UP", "2025-01-02 10:10:00", open_=100.5, high=102.5, low=100.0, close=102.5)
+    _set_bar(ohlcv, "XU100", "2025-01-02 10:10:00", open_=10050.0, high=10250.0, low=10000.0, close=10250.0)
+
+    # Stock drops -1.2% while XU100 drops -4.0%: alpha=+2.8%, but absolute=-1.2% <= -sl_pct (-1.0%) -> y_short == -1
+    _set_bar(ohlcv, "ABS_DOWN", "2025-01-02 11:10:00", open_=99.5, high=99.8, low=98.8, close=98.8)
+    _set_bar(ohlcv, "XU100", "2025-01-02 11:10:00", open_=9900.0, high=9900.0, low=9600.0, close=9600.0)
+
+    events = pd.DataFrame(
+        [
+            {
+                "news_id": "abs_up",
+                "ticker": "ABS_UP",
+                "published_at_utc": pd.Timestamp("2025-01-02 10:02:00", tz="Europe/Istanbul").tz_convert("UTC"),
+                "atr_pct": np.float32(0.003),
+            },
+            {
+                "news_id": "abs_down",
+                "ticker": "ABS_DOWN",
+                "published_at_utc": pd.Timestamp("2025-01-02 11:02:00", tz="Europe/Istanbul").tz_convert("UTC"),
+                "atr_pct": np.float32(0.003),
+            },
+        ]
+    )
+
+    out = mod.label_multi_horizon(events, ohlcv, channel="intraday", cfg=cfg)
+    assert len(out) == 2
+    r_up = out.loc[out["news_id"] == "abs_up"].iloc[0]
+    r_dn = out.loc[out["news_id"] == "abs_down"].iloc[0]
+    assert r_up["tp_pct"] == pytest.approx(0.020, rel=1e-6)
+    assert r_up["sl_pct"] == pytest.approx(0.010, rel=1e-6)
+    assert r_up["y_short"] == 1
+    assert r_dn["y_short"] == -1
 
 
 def test_alpha_strips_benchmark_move():

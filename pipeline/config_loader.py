@@ -53,6 +53,7 @@ class LabelingConfig(BaseModel):
     sl_atr_mult: float = 1.0
     min_barrier_pct: float = 0.008
     eod_cap_time: str = "17:55"
+    label_mode: Literal["alpha", "absolute", "absolute_and_alpha"] = "alpha"
 
 
 class TrainingConfig(BaseModel):
@@ -75,6 +76,11 @@ class TrainingConfig(BaseModel):
     lgbm_reg_lambda: float = 5.0
     calibration_method: Literal["sigmoid", "isotonic"] = "sigmoid"
     class_weight: Optional[str] = None
+    exclude_routine_kap: bool = False
+    compact_tech_features: bool = False
+    drop_raw_macro_counts: bool = False
+    use_catboost_ensemble: bool = False
+    use_return_sample_weights: bool = False
     random_state: int = 42
 
 

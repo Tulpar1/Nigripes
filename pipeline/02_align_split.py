@@ -31,6 +31,7 @@ _TECH_FEATURE_COLS = (
     "prev_close",
     "bench_ret_15m",
     "bench_ret_1h",
+    "bench_ret_1d",
     "rel_strength_15m",
     "rel_strength_1h",
 )
@@ -269,8 +270,14 @@ def compute_technical_context(
 
     # Benchmark alignment on exact timestamp; exclude rows missing a benchmark bar.
     bench = (
-        work.loc[work["ticker"] == benchmark_ticker, ["timestamp", "ret_15m", "ret_1h"]]
-        .rename(columns={"ret_15m": "bench_ret_15m", "ret_1h": "bench_ret_1h"})
+        work.loc[work["ticker"] == benchmark_ticker, ["timestamp", "ret_15m", "ret_1h", "ret_1d"]]
+        .rename(
+            columns={
+                "ret_15m": "bench_ret_15m",
+                "ret_1h": "bench_ret_1h",
+                "ret_1d": "bench_ret_1d",
+            }
+        )
         .drop_duplicates(subset=["timestamp"], keep="last")
     )
     bench["_has_benchmark"] = True
@@ -653,6 +660,19 @@ def route_and_align(
                 "zs_fin_diff": np.float32(zs_diff_weighted),
                 "zs_fin_diff_extreme": np.float32(zs_diff_extreme),
             }
+            if "llm_direction" in grp_sorted.columns:
+                llm_dir = pd.to_numeric(grp_sorted["llm_direction"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+                llm_surp = pd.to_numeric(grp_sorted["llm_surprise"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+                llm_mat = pd.to_numeric(grp_sorted["llm_materiality"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+                llm_cat = pd.to_numeric(grp_sorted["llm_is_catalyst"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+                llm_imp = pd.to_numeric(grp_sorted["llm_impact_signed"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+                ext_imp_idx = int(np.argmax(np.abs(llm_imp)))
+                row_dict["llm_direction"] = np.float32(np.dot(weights, llm_dir))
+                row_dict["llm_surprise"] = np.float32(np.max(llm_surp))
+                row_dict["llm_materiality"] = np.float32(np.max(llm_mat))
+                row_dict["llm_is_catalyst"] = np.float32(np.max(llm_cat))
+                row_dict["llm_impact_signed"] = np.float32(np.dot(weights, llm_imp))
+                row_dict["llm_impact_extreme"] = np.float32(llm_imp[ext_imp_idx])
             if avg_emb is not None:
                 row_dict["embedding"] = avg_emb
             agg_rows.append(row_dict)

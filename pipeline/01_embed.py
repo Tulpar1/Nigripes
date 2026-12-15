@@ -276,16 +276,17 @@ def extract_embeddings_chunked(
         proto_tmp.write_text(json.dumps(proto_payload), encoding="utf-8")
         proto_tmp.replace(proto_path)
 
-        for _, start, end, chunk_path, expected_ids in pending_chunks:
+        for idx, start, end, chunk_path, expected_ids in pending_chunks:
             chunk_df = news_df.iloc[start:end]
             texts = build_news_text(chunk_df, max_body_chars=cfg.max_body_chars)
             embs = _l2_normalize(active_encoder.encode(texts, cfg.batch_size))
             scores = compute_zero_shot_prototype_scores(embs, pos_vecs, neg_vecs)
             _write_chunk_parquet(chunk_path, expected_ids, embs, scores)
+            print(f"[Embed] Chunk {idx + 1}/{len(chunk_specs)} saved ({end:,}/{total_rows:,} rows)")
 
-    tables = [pq.read_table(spec[3]) for spec in chunk_specs]
-    merged_table = pa.concat_tables(tables)
     tmp_final = final_path.with_suffix(".parquet.tmp")
-    pq.write_table(merged_table, tmp_final)
+    with pq.ParquetWriter(tmp_final, _CHUNK_ARROW_SCHEMA, compression="snappy") as writer:
+        for spec in chunk_specs:
+            writer.write_table(pq.read_table(spec[3]))
     tmp_final.replace(final_path)
     return final_path

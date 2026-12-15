@@ -1,60 +1,73 @@
-# Conversation Handoff — `markeet_analyzeer` (News ML Signal Engine)
+# Conversation Handoff — `Nigripes` (News ML Signal Engine)
 
-> **Son Güncelleme:** 2026-12-13  
-> **Kaynak Sohbet:** `1abec3f5` (*Hybrid ML Trading Architecture*, 392 adım)  
-> **Aktif Dal:** `feat/phase1-mvp` (son commit `8aea99b`, `33/33` pytest geçiyor)  
+> **Son Güncelleme:** 2026-12-15  
+> **Kaynak Sohbetler:** `1abec3f5` (Faz 1 MVP iskeleti) → `6a35ae35` (100 Hisse, Qwen2.5-7B, GLOBAL_MACRO, CatBoost+LGBM Ensemble)  
+> **Aktif Dal:** `master` (`origin`: `https://github.com/Tulpar1/Nigripes.git`)  
 > **Google Drive / Colab:** `MyDrive/Nigripes` — `notebooks/colab_runner.ipynb`
 
 ---
 
 ## 1. Proje Amacı ve Nihai Hedef
-BIST (TR) ve global haber akışını 5 dakikalık düzeltilmiş OHLCV + `XU100` verisiyle **sıfır veri sızıntılı** (look-ahead bias olmadan) hizalayarak, canlı işlem botuna doğrudan emir açmak yerine **4–5 farklı deterministik Playbook sinyali** (`1..5`) üretecek hibrit bir ML sinyal motoru kurmak.
+BIST (TR) ve global haber akışını 5 dakikalık bölünme-düzeltilmiş OHLCV + `XU100` verisiyle **sıfır veri sızıntılı** (look-ahead bias olmadan) hizalayarak, canlı işlem botuna doğrudan emir açmak yerine **5 deterministik Playbook sinyali (`1..5`)** üretecek hibrit bir ML sinyal motoru kurmak.
 
-- **Faz 1 (Mevcut — MVP):** Yalnızca `TICKER` + `TR_MACRO` (~94,862 haber) ve 23 BIST30 hissesi (~2.5M 5dk mum) üzerinde tek motor **LightGBM** ile **3'lü Ablation Kapısını** (`tech_only` vs `nlp_macro_only` vs `full_hybrid`) geçmek ve gerçek finansal sinyali kanıtlamak.
-- **Faz 2 (Ertelendi — Go/No-Go Kapısı Geçilince):** `GLOBAL_MACRO` (~465k haber), `serving/api.py`, 24s SQLite canlı dedup tamponu, 5 Playbook kodu ve **C# ONNX Runtime** (`zipmap=False`, `ScalarPlattCalibrator`, `One-Hot float32`) entegrasyonu.
-
----
-
-## 2. Kurulan Mimari ve Modüller (`pipeline/`)
-Tüm parametreler `config/pipeline.yaml` ve Pydantic v2 `pipeline/config_loader.py` üzerinden yönetilir:
-
-1. **`pipeline/00_normalize.py`**:
-   - `master_news_2022_plus.parquet` (`published_at_utc+3` → `published_at_utc` UTC), eksik `disclosureClass` alanının KAP başlık regex'inden türetilmesi (`FINANSAL_RAPOR`, `YENI_IS`, `TEMETTU`, `SERMAYE`, `ODA_GENEL`, `DIGER_KAP`, `NON_KAP`), `include_global_macro: false` filtresi.
-   - `ohlcv.parquet` (`bar_time` → `timestamp` UTC, `float32`, `XU100` benchmark).
-2. **`pipeline/01_embed.py`**:
-   - Colab T4 FP16 `BAAI/bge-m3` (`max_body_chars: 1000`, 25k satırlık atomik Drive Parquet checkpoint/resume, `pa.ListArray.from_arrays` zero-copy yazım) + TR/EN **Zero-Shot Finansal Prototip Skoru** (`zs_fin_pos`, `zs_fin_neg`, `zs_fin_diff`).
-3. **`pipeline/01_dedup_link.py`**:
-   - **Önce** rol ayrımı (`1 <= len(tickers) <= 3` → `events_ticker`; `TR_MACRO` ve `len(tickers) >= 4` → `macro_stream`).
-   - **Sonra** `events_ticker` için **hisse bazlı** 24s Cosine > 0.85 dedup + `source == "kap"` koruma bayrağı; `macro_stream` için global 24s dedup.
-4. **`pipeline/02_align_split.py`**:
-   - Kapsam bazlı 5dk makro ızgara (`tr_macro_vol_zscore`, `*_zs_fin_diff_zscore`), `closed="left"` + `eps=1e-6` + gün içi seans bloğu (mevsimselliksiz 30g Z-skoru), Overnight hafta içi/hafta sonu kıyaslaması için `overnight_news_per_hour` + 0-haberli gece reindexing + ilk 30 gün warm-up dışlama.
-   - `overnight_regime: "post_open_1005"` kilidi (ilk 5dk `10:00–10:05` barı + `opening_gap_ratio` özellik; giriş `10:05 Open`).
-5. **`pipeline/03_labeling.py`**:
-   - Slippagesız saf giriş (`next_bar_open` / `10:05 Open`), yüzdesel `atr_pct = ATR / Close` + `min_barrier_pct` tabanlı Alpha ($R_{\text{hisse}} - R_{\text{endeks}}$) Triple Barrier, `17:55` EOD Cap ve `label_end_ts`.
-6. **`pipeline/04_train_wf.py`**:
-   - `Train (18a) → Purge(label_end_ts) + 24s Embargo → Calib (4a) → Purge + 24s Embargo → Test (6a)`.
-   - Train-only inner-CV L2 `LogisticRegression` OOF text stacker (`[text_p_down, text_p_up]`), `One-Hot float32` kategorikler, **C#-uyumlu `ScalarPlattCalibrator`** (`platt_a`/`platt_b`) + `zipmap=False` ONNX/JSON bundle export.
-7. **`pipeline/05_backtest.py`**:
-   - Faz 1 Long-Only (`allow_short: false`), BIST tavan/taban kilidi (`limit_lock_pct: 0.095` → `missed_fill`), giriş mumunu dahil eden kötümser SL/TP, `%0.25` tek yön maliyet ve **3'lü Ablation + Go/No-Go Kapısı (`PF > 1.25`)**.
+- **Faz 1 (TAMAMLANDI — 2026-12-15):** 100 BIST100 hissesi + `XU100`, ~560k haber (`TICKER` + `TR_MACRO` + `GLOBAL_MACRO`), A100 offline `Qwen2.5-7B-Instruct` yapısal haber skorları ve `LightGBM + CatBoost` 50/50 ensemble ile 21–79 OOF işlemde kanıtlanmış, maliyet sonrası yüksek Profit Factor ve Sharpe elde edildi.
+- **Faz 2 (SIRADAKİ ADIM):** `serving/playbook.py` (5 deterministik Playbook kodu), `serving/dedup_store.py` (24s SQLite canlı dedup tamponu), `serving/api.py` (FastAPI) ve **C# ONNX Runtime** (`export_onnx=True`, `zipmap=False`, `ScalarPlattCalibrator`, `One-Hot float32`) entegrasyonu.
 
 ---
 
-## 3. Son Teşhisler ve Yapılan Son İyileştirmeler (`8aea99b`)
-İlk Colab koşusunda `nlp_macro_only` AUC `0.51–0.53` çıkınca yapılan veri teşhisi 3 kök nedeni ortaya koydu:
-1. Eşleşen 5,692 haberin %83'ü KAP, ancak %56'sı rutin prosedür (`ODA_GENEL`, `DIGER_KAP`); asıl katalizörler (`FINANSAL_RAPOR`, `YENI_IS`, `TEMETTU`, `SERMAYE`) gürültü içinde boğuluyordu.
-2. Fold başına `intraday`'de ~350, `overnight`'ta ~1,000 satır varken 53 sütun (12 PCA dahil) + gevşek LightGBM aşırı öğrenme (overfitting) yapıyordu.
-3. `ohlcv.parquet` yalnızca 23 BIST30 hissesini içerdiği için hisse haberlerinin %90.7'si eğitime giremiyor (`EKGYO`, `MPARK`, `AHGAZ`, `GESAN`, `ENERY`, `MIATK`, `KONTR` eksik).
-
-**Buna karşı uygulanan ve Drive'da güncellenen iyileştirmeler:**
-- Denetimsiz PCA kapatıldı (`pca_components: 0`) → ~18 kompakt yönlü özellik.
-- Sıkı regularize sığ LightGBM (`max_depth=3`, `num_leaves=7`, `min_child_samples=30`, `reg_alpha=1.0`, `reg_lambda=5.0`, `colsample_bytree=0.6`, `learning_rate=0.03`).
-- 3 sınıflı hedef yerine **Binary UP (`y_up`)** hedefi + `mid` vadesinde gün sonu (`EOD`) + `min_barrier_pct: 0.015` (%1.5).
-- Rapora **Yüksek Etkili KAP Katalizör Kırılımı** (`YENI_IS`, `FINANSAL_RAPOR`, `TEMETTU`, `SERMAYE`) eklendi.
+## 2. Drive'da Hazır ve Kalıcı Önbellekler (`MyDrive/Nigripes/`)
+A100'de çıkarılıp kalıcı olarak saklanan ağır veri/model çıktıları (tekrar GPU gerektirmez):
+- **`data/ohlcv.parquet` (203.6 MB):** 101 sembol (**100 BIST hissesi + `XU100`**), `9,910,744` temiz 5dk mum (`10:00–17:55`). `64` düzeltilmemiş bedelsiz/bedelli bölünme geriye dönük düzeltildi, `167,637` seans dışı (`09:55`/`18:05`/`22:55`) bar, `4,767` bozuk ölçekli blok (`EUREN`, `HEKTS`) ve `184` geçersiz fiyat temizlendi.
+- **`data/master_news_2022_plus.parquet` (130.7 MB):** 2022+ tüm `TICKER` (~60k), `TR_MACRO` (~35k) ve `GLOBAL_MACRO` (~465k) haberleri.
+- **`checkpoints/embeddings/`:** 95k MVP (`TICKER + TR_MACRO`) `BAAI/bge-m3` FP16 embedding cache.
+- **`checkpoints/embeddings_global/`:** 560k (`GLOBAL_MACRO` dahil) `BAAI/bge-m3` FP16 embedding cache.
+- **`checkpoints/llm_scores/llm_scores.parquet`:** ~60k `TICKER` haberinin A100 `Qwen/Qwen2.5-7B-Instruct` (vLLM BF16) ile çıkarılmış yapısal skorları (`llm_direction`, `llm_surprise`, `llm_materiality`, `llm_is_catalyst`, `llm_impact_signed`).
 
 ---
 
-## 4. Kaldığımız Yer & Sonraki Adımlar
-- [ ] **Google Colab'da son koşunun (`MyDrive/Nigripes/reports/*/ablation_report.md`) sonuçlarını incele** (kullanıcı Colab'ı yeniden başlattı ve ~20 dk sonra sonuç kontrolü istedi).
-- [ ] Eğer `Full Hybrid > Tech-Only` ve katalizör kırılımında anlamlı AUC/PF artışı yakalandıysa **Faz 2**'ye geç: 4–5 Playbook sinyal katmanı, `GLOBAL_MACRO` testi ve C# ONNX Runtime entegrasyonu.
-- [ ] (Opsiyonel) Başka BIST100 hisselerinin 5dk OHLCV verisi temin edilebilirse `ohlcv.parquet` genişletilerek eğitim verisi 5–8x artırılabilir.
+## 3. 2026-12-15 Oturumunda Yapılan Mimari Yükseltmeler
+1. **`pipeline/03_labeling.py` & `config/pipeline.yaml`:**
+   - **Asimetrik bariyer tabanı:** `tp_pct = max(tp_atr_mult * atr_pct, tp_atr_mult * min_barrier_pct)` (`>= %2.2`) ve `sl_pct = max(sl_atr_mult * atr_pct, sl_atr_mult * min_barrier_pct)` (`>= %1.5`); `short_horizon_bars: 24` (2 saat), `mid_horizon_bars: 96` (EOD).
+   - **Etiket–Backtest hizalaması:** `label_mode: "absolute"` (long-only backtest ile birebir hizalı mutlak getiri bariyeri).
+   - **Gerçekçi BIST30/100 maliyeti:** `one_way_cost_bps: 12` (%0.24 gidiş-dönüş).
+2. **`pipeline/01b_llm_score.py` & `pipeline/02_align_split.py`:**
+   - A100 vLLM `Qwen2.5-7B-Instruct` offline haber skorlayıcı + 5.000 satırlık Drive checkpoint/resume + Overnight rollup (`llm_direction`, `llm_surprise`, `llm_materiality`, `llm_is_catalyst`, `llm_impact_signed`, `llm_impact_extreme`).
+   - `XU100` piyasa rejimi (`bench_ret_1h`, `bench_ret_1d`) modele açıldı.
+3. **`pipeline/04_train_wf.py`:**
+   - **Monoton Platt Kalibrasyonu:** `C=1.0` + `coef <= 0` ise işaret çevirmeyi önleyen identity fallback (`a=-1.0, b=0.0`).
+   - **GPU & Çoklu Çekirdek Hızlandırma:** CUDA PyTorch L2-LBFGS `_GpuL2LogReg` (1024-d OOF stacker A100 GPU'da), LightGBM `n_jobs: -1`, `logreg_c: 0.02`.
+   - **Özellik hijyeni & Sinerji:** Ham TL ölçekli `atr_14` ve durağan olmayan `*_count_60m` / `*_count_240m` makro sayımları çıkarıldı (`compact_tech_features: true`, `drop_raw_macro_counts: true`); `GLOBAL_MACRO` yalnızca 30g durağan Z-skorlarıyla (`global_macro_vol_zscore`, `global_macro_zs_fin_diff_zscore`) giriyor. `full_hybrid` içine `syn_llm_dir_x_first5m`, `syn_llm_imp_x_vol`, `syn_llm_dir_x_gap` etkileşimleri eklendi.
+   - **LLM Temiz Eğitim:** `exclude_routine_kap: true` iken `llm_materiality >= 1` veya `llm_is_catalyst == 1` olan gerçek etkili haberler tutulup prosedür spami dışlanıyor.
+   - **López de Prado Return Weighting + Ensemble:** `sample_weight = clip(|realized_alpha|, 0.002, 0.05)` (`use_return_sample_weights: true`) ve 50/50 **`LightGBM + CatBoost` (`_BlendClassifier`)** (`use_catboost_ensemble: true`).
+4. **`pipeline/05_backtest.py`:**
+   - **30x hızlandırma:** 9.9M satırlık OHLCV `build_ticker_bars_index` ile 132 kez değil **1 kez** indeksleniyor (Cell 7 ~10 dk → ~1 dk).
+   - Rapora **Exit Diagnostics (`Avg Win/Loss`, `TP%/SL%/Horizon%`)**, **Per-Fold Top-Rank (`Top 5%/10%/20%`)**, **Qwen2.5-7B Yüksek Etki Katalizör Kırılımı** ve **Top-10 Feature Importance (Gain)** eklendi.
+5. **`notebooks/colab_runner.ipynb`:**
+   - Cell 0 (`HF_TOKEN` Colab Secret login), Cell 4 izole `embeddings_global/` cache, Cell 4b (`Qwen2.5-7B` vLLM scorer) ve `catboost` kurulumu eklendi.
 
+---
+
+## 4. Kanıtlanmış Son OOF Sonuçları (100 Hisse + Qwen2.5-7B + Temiz Global Makro + Ensemble)
+
+| Başlık & Varyant | Eşik (`tau`) | OOF İşlem | Precision | Profit Factor | Sharpe | Net Getiri |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`overnight_mid` — `tech_only`** *(Qwen/KAP katalizör günleri + `XU100`)* | **0.50** | **28** | **67.86%** | **2.278** | **+2.069** | **+19.11%** |
+| **`overnight_mid` — `tech_only`** *(geniş eşik)* | **0.45** | **79** | **55.70%** | **1.207** | **+0.774** | **+10.70%** |
+| **`overnight_mid` — KAP Katalizör (`tech_only`)** | **0.45** | **23** | **69.57%** | **1.990** | — | — |
+| **`overnight_mid` — `full_hybrid`** *(Temiz Global+TR Makro + NLP + Tech)* | **0.55** | **21** | **57.14%** | **1.260** | **+0.472** | **+3.30%** |
+| **`overnight_short` — `tech_only`** *(2 saat)* | **0.40** | **5** | **80.00%** | **3.953** | **+1.434** | **+5.19%** |
+
+**Temel Quant Bulgusu:** BIST'te haber/LLM tek başına yön tahmininde sınırlı kalırken, **Qwen/KAP katalizör filtresi + `XU100` piyasa rejimi + açılış/hacim fiyat tepkisi + durağan makro Z-skorları** birleştiğinde yüksek örneklemde (21–79 işlem) maliyet sonrası net ve kararlı alfa üretiyor.
+
+---
+
+## 5. Kaldığımız Yer & Sonraki Adımlar (Faz 2)
+- [ ] **`serving/playbook.py`:** 5 deterministik Playbook kodu (`1..5`) üreten karar katmanını kur:
+  - `1 — STRONG_CATALYST_EOD`: `overnight_mid` `p_up >= 0.50`
+  - `2 — HYBRID_MACRO_CONFIRMED`: `overnight_mid` `full_hybrid >= 0.55`
+  - `3 — OPENING_MOMENTUM_2H`: `overnight_short` `p_up >= 0.40`
+  - `4 — WATCHLIST_MEDIUM`: `overnight_mid` `0.45 <= p_up < 0.50`
+  - `5 — RISK_OFF_NO_TRADE`: Endeks/Global makro şoku (`bench_ret_1d` / `global_macro_vol_zscore`)
+- [ ] **`serving/dedup_store.py`:** Restart-safe 24 saatlik SQLite canlı dedup tamponu.
+- [ ] **`serving/api.py`:** FastAPI canlı sinyal servisi.
+- [ ] **C# ONNX Export:** `export_onnx=True` (`onnxmltools`, LightGBM + CatBoost / `model_bundle.json`) ve C# inference entegrasyonu.

@@ -98,8 +98,9 @@ def _scan_triple_barrier(
     bench_ts_ns: np.ndarray,
     bench_close_arr: np.ndarray,
     bench_entry_close: float,
+    label_mode: str = "alpha",
 ) -> tuple[int, int, float]:
-    """Scan forward up to horizon_bars (already EOD-capped) for alpha triple-barrier hit."""
+    """Scan forward up to horizon_bars (already EOD-capped) for triple-barrier hit."""
     end_idx = min(len(ts_ns) - 1, entry_idx + max(1, int(horizon_bars)) - 1)
     label = 0
     hit_idx = end_idx
@@ -115,11 +116,20 @@ def _scan_triple_barrier(
                 last_bench_close = b_close
 
         bench_ret = (last_bench_close - bench_entry_price) / bench_entry_price
-        alpha_high = (float(high_arr[j]) - entry_price) / entry_price - bench_ret
-        alpha_low = (float(low_arr[j]) - entry_price) / entry_price - bench_ret
+        stock_high_ret = (float(high_arr[j]) - entry_price) / entry_price
+        stock_low_ret = (float(low_arr[j]) - entry_price) / entry_price
+        alpha_high = stock_high_ret - bench_ret
+        alpha_low = stock_low_ret - bench_ret
 
-        hit_tp = alpha_high >= tp_pct
-        hit_sl = alpha_low <= -sl_pct
+        if label_mode == "absolute":
+            hit_tp = stock_high_ret >= tp_pct
+            hit_sl = stock_low_ret <= -sl_pct
+        elif label_mode == "absolute_and_alpha":
+            hit_tp = (stock_high_ret >= tp_pct) and (alpha_high > 0.0)
+            hit_sl = stock_low_ret <= -sl_pct
+        else:
+            hit_tp = alpha_high >= tp_pct
+            hit_sl = alpha_low <= -sl_pct
         end_bench_close = last_bench_close
 
         if hit_tp and hit_sl:
@@ -280,8 +290,14 @@ def label_multi_horizon(
         ):
             continue
 
-        tp_pct = max(float(cfg.tp_atr_mult) * float(atr_val), float(cfg.min_barrier_pct))
-        sl_pct = max(float(cfg.sl_atr_mult) * float(atr_val), float(cfg.min_barrier_pct))
+        tp_pct = max(
+            float(cfg.tp_atr_mult) * float(atr_val),
+            float(cfg.tp_atr_mult) * float(cfg.min_barrier_pct),
+        )
+        sl_pct = max(
+            float(cfg.sl_atr_mult) * float(atr_val),
+            float(cfg.sl_atr_mult) * float(cfg.min_barrier_pct),
+        )
 
         y_short, end_short_ns, alpha_short = _scan_triple_barrier(
             entry_idx=entry_idx,
@@ -298,6 +314,7 @@ def label_multi_horizon(
             bench_ts_ns=bench_ts_ns,
             bench_close_arr=bench_close,
             bench_entry_close=bench_entry_close,
+            label_mode=cfg.label_mode,
         )
         y_mid, end_mid_ns, alpha_mid = _scan_triple_barrier(
             entry_idx=entry_idx,
@@ -314,6 +331,7 @@ def label_multi_horizon(
             bench_ts_ns=bench_ts_ns,
             bench_close_arr=bench_close,
             bench_entry_close=bench_entry_close,
+            label_mode=cfg.label_mode,
         )
 
         kept_positions.append(pos)

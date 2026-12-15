@@ -350,3 +350,48 @@ def test_csharp_portable_one_hot_platt_and_bundle_export(tmp_path):
     assert payload["embed_model"] == "intfloat/multilingual-e5-small"
 
 
+def test_platt_monotonicity_guard_and_exclude_routine_kap():
+    """Verify Platt calibration never inverts ranking and exclude_routine_kap drops ODA_GENEL/DIGER_KAP."""
+    mod = _get_train_module()
+
+    # 1. Monotonicity guard: deliberately anti-correlated calibration labels must NOT flip platt_a > 0
+    class _LinearDummy:
+        classes_ = np.array([0, 1], dtype=np.int64)
+
+        def predict_proba(self, X):
+            p1 = np.clip(X[:, 0], 0.05, 0.95)
+            return np.column_stack([1.0 - p1, p1])
+
+    X_cal = np.linspace(0.1, 0.9, 40).reshape(-1, 1)
+    y_cal_inverted = np.where(X_cal[:, 0] < 0.5, 1, 0).astype(np.int64)
+    cal = mod.fit_calibrate_classifier(_LinearDummy(), X_cal, y_cal_inverted)
+    # In C# formula 1/(1+exp(a*logit+b)), monotone increasing requires a < 0 (identity fallback a=-1.0)
+    assert all(a < 0.0 for a in cal.platt_a)
+    assert cal.platt_a[2] == pytest.approx(-1.0)
+    assert cal.platt_b[2] == pytest.approx(0.0)
+
+    # 2. exclude_routine_kap filters out ODA_GENEL and DIGER_KAP before training/OOF
+    df = _make_synthetic_labeled_df(n_rows=260, start_date="2022-01-03", freq_days=4, emb_dim=16)
+    classes = np.array(["YENI_IS", "ODA_GENEL", "DIGER_KAP", "NON_KAP"])
+    df["disclosureClass"] = classes[np.arange(len(df)) % len(classes)]
+
+    cfg = TrainingConfig(
+        train_months=12,
+        calib_months=4,
+        test_months=4,
+        step_months=4,
+        embargo_hours=24,
+        inner_cv_splits=3,
+        logreg_c=0.02,
+        pca_components=0,
+        exclude_routine_kap=True,
+        random_state=42,
+    )
+    res = mod.train_ablation_suite(df, "y_short", "label_end_ts_short", cfg)
+    oof = res["full_hybrid"].oof_df
+    assert len(oof) > 0
+    assert not oof["disclosureClass"].isin({"ODA_GENEL", "DIGER_KAP"}).any()
+    assert set(oof["disclosureClass"].unique()).issubset({"YENI_IS", "NON_KAP"})
+
+
+
