@@ -65,6 +65,7 @@ _NLP_MACRO_PREFIXES = (
     "zs_fin_",
     "llm_",
     "kap_",
+    "sector_macro_",
     "overnight_news_",
     "tr_macro_",
     "global_macro_",

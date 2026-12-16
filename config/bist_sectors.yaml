@@ -1,0 +1,293 @@
+# BIST100 Sector & Macro-Sensitivity Registry (100/100 tickers covered + watchlist)
+# Used by pipeline/sector_router.py for zero-shot News -> Sector -> Company routing.
+
+sectors:
+  BANKACILIK_FINANS:
+    tickers: [AKBNK, ALBRK, ANHYT, ANSGR, GARAN, HALKB, ISCTR, ISMEN, TSKB, TURSG, VAKBN, YKBNK]
+    keywords:
+      - "bankacılık"
+      - "bddk"
+      - "tcmb"
+      - "merkez bankası"
+      - "politika faizi"
+      - "faiz indirimi"
+      - "faiz artırımı"
+      - "kredi büyüme"
+      - "zorunlu karşılık"
+      - "net faiz marjı"
+      - "sigorta primi"
+      - "cds"
+      - "fitch"
+      - "moody's"
+      - "s&p"
+      - "rate cut"
+      - "central bank"
+      - "turkish banks"
+    positive_cues: ["faiz indirimi", "kredi notu yükselt", "cds düştü", "kısıtlama kaldır", "rate cut", "upgrade"]
+    negative_cues: ["faiz artırımı", "zorunlu karşılık art", "kredi kısıtlama", "not indirimi", "downgrade", "rate hike"]
+
+  HAVACILIK_ULASIM:
+    tickers: [GRSEL, PGSUS, RYSAS, TAVHL, THYAO]
+    keywords:
+      - "havacılık"
+      - "havayolu"
+      - "havalimanı"
+      - "yolcu sayısı"
+      - "dhmi"
+      - "turizm"
+      - "turist sayısı"
+      - "jet yakıtı"
+      - "brent petrol"
+      - "hava sahası"
+      - "uçuş iptal"
+      - "lojistik"
+      - "kargo taşımacılığı"
+      - "airline"
+      - "aviation"
+      - "passenger traffic"
+      - "jet fuel"
+    positive_cues: ["yolcu artışı", "turizm rekor", "petrol düştü", "brent geriledi", "yeni hat", "passenger growth"]
+    negative_cues: ["hava sahası kapandı", "uçuş iptal", "petrol yükseldi", "brent sıçradı", "grev", "jet yakıtı arttı", "oil surge"]
+
+  DEMIR_CELIK_METAL:
+    tickers: [BRSAN, EREGL, ISDMR, KCAER, KRDMD, TCKRC]
+    keywords:
+      - "demir çelik"
+      - "çelik"
+      - "yassı çelik"
+      - "hrc"
+      - "demir cevheri"
+      - "hurda fiyatı"
+      - "çelik kotası"
+      - "anti-damping"
+      - "gümrük vergisi"
+      - "steel"
+      - "iron ore"
+      - "steel tariff"
+      - "steel quota"
+    positive_cues: ["anti-damping", "çelik fiyatları yükseldi", "hrc arttı", "kota artır", "talep artışı", "steel prices rise"]
+    negative_cues: ["çelik kotası düş", "tarife uygula", "çin çelik ihracatı art", "hrc düştü", "steel tariff", "dumping"]
+
+  SAVUNMA_TEKNOLOJI:
+    tickers: [ALTNY, ASELS, KATMR, OTKAR]
+    keywords:
+      - "savunma sanayii"
+      - "ssb"
+      - "nato"
+      - "savunma bütçesi"
+      - "savunma ihracatı"
+      - "radar"
+      - "siha"
+      - "zırhlı araç"
+      - "f-16"
+      - "eurofighter"
+      - "defense spending"
+      - "defense export"
+      - "nato budget"
+    positive_cues: ["savunma ihracatı", "anlaşma imzalandı", "bütçe artışı", "nato harcama", "defense deal"]
+    negative_cues: ["ambargo", "yaptırım", "ihracat yasağı", "sanction", "embargo"]
+
+  OTOMOTIV_BEYAZESYA:
+    tickers: [ARCLK, DOAS, EGEEN, FROTO, KARSN, TOASO, TTRAK, VESTL]
+    keywords:
+      - "otomotiv"
+      - "osd"
+      - "odmd"
+      - "otomobil satış"
+      - "hafif ticari"
+      - "elektrikli araç"
+      - "ötv"
+      - "beyaz eşya"
+      - "türkbESD"
+      - "traktör"
+      - "avrupa otomotiv"
+      - "auto sales"
+      - "ev tariff"
+      - "european car sales"
+    positive_cues: ["satış rekor", "ötv indirimi", "ihracat artışı", "talep artışı", "sales surge"]
+    negative_cues: ["ötv artışı", "satış daraldı", "üretim düştü", "talep zayıf", "sales drop"]
+
+  ENERJI_ELEKTRIK:
+    tickers: [AHGAZ, AKFYE, AKSEN, ASTOR, CANTE, CWENE, ENERY, ENJSA, ENTRA, GWIND, ODAS, TRENJ, ZOREN]
+    keywords:
+      - "elektrik"
+      - "epdk"
+      - "ptf"
+      - "yekdem"
+      - "yeka"
+      - "güneş enerjisi"
+      - "rüzgar enerjisi"
+      - "yenilenebilir enerji"
+      - "doğalgaz"
+      - "enerji tarifesi"
+      - "elektrik zammı"
+      - "trafo"
+      - "şebeke yatırımı"
+      - "renewable energy"
+      - "solar panel"
+      - "electricity price"
+    positive_cues: ["elektrik zammı", "ptf yükseldi", "yeka ihalesi", "teşvik", "tarife artışı", "kapasite artışı"]
+    negative_cues: ["tavan fiyat düş", "ptf geriledi", "tarife indirimi", "kesinti"]
+
+  RAFINERI_KIMYA_GUBRE:
+    tickers: [AKSA, AYGAZ, EGGUB, GUBRF, HEKTS, KORDS, PETKM, SASA, TUPRS]
+    keywords:
+      - "rafineri"
+      - "rafineri marjı"
+      - "motorin marjı"
+      - "dizel marjı"
+      - "petrokimya"
+      - "etilen nafta"
+      - "brent petrol"
+      - "ham petrol"
+      - "opec"
+      - "gübre"
+      - "üre fiyatı"
+      - "polyester"
+      - "refining margin"
+      - "petrochemical"
+      - "naphtha"
+      - "fertilizer"
+      - "crude oil"
+    positive_cues: ["rafineri marjı yükseldi", "etilen nafta makası açıldı", "opec kesinti", "gübre fiyatları arttı", "margin expansion"]
+    negative_cues: ["rafineri marjı düştü", "nafta makası daraldı", "talep zayıf", "margin squeeze"]
+
+  CIMENTO_CAM_INSAAT:
+    tickers: [AKCNS, BTCIM, CIMSA, ENKAI, EUREN, GLRMK, LMKDC, OYAKC, SISE]
+    keywords:
+      - "çimento"
+      - "inşaat"
+      - "kentsel dönüşüm"
+      - "altyapı projesi"
+      - "cam sektörü"
+      - "düz cam"
+      - "soda külü"
+      - "konut satış"
+      - "müteahhitlik"
+      - "yeniden inşa"
+      - "suriye yeniden inşa"
+      - "ukrayna yeniden inşa"
+      - "cement"
+      - "construction"
+      - "infrastructure"
+    positive_cues: ["yeniden inşa", "kentsel dönüşüm", "konut satışı arttı", "ihale", "altyapı yatırımı"]
+    negative_cues: ["inşaat daraldı", "maliyet artışı", "konut satışı düştü", "rekabet kurumu ceza"]
+
+  GYO_GAYRIMENKUL:
+    tickers: [EKGYO, RGYAS, SNGYO, TRGYO]
+    keywords:
+      - "konut kredisi"
+      - "gayrimenkul"
+      - "gyo"
+      - "konut kampanyası"
+      - "emlak"
+      - "tüik konut"
+      - "faiz indirimi"
+      - "mortgage"
+      - "real estate"
+      - "housing sales"
+    positive_cues: ["konut kredisi kampanyası", "faiz indirimi", "konut satışı arttı", "mortgage rate cut"]
+    negative_cues: ["konut satışı düştü", "faiz artırımı", "kredi kısıtlama", "vergi artışı"]
+
+  GIDA_ICECEK_TARIM:
+    tickers: [AEFES, BANVT, CCOLA, OBAMS, TABGD, TUKAS, ULKER]
+    keywords:
+      - "gıda"
+      - "tarım"
+      - "kanatlı"
+      - "tavuk eti"
+      - "beyaz et"
+      - "gıda ihracatı"
+      - "çin ithalat"
+      - "buğday"
+      - "makarna"
+      - "kakao"
+      - "şeker fiyatı"
+      - "içecek"
+      - "poultry"
+      - "food export"
+      - "grain"
+      - "cocoa"
+      - "china import"
+    positive_cues: ["ihracat izni", "ithalatına izin", "yasak kalktı", "ihracat artışı", "rekor hasat", "export approval", "ban lifted"]
+    negative_cues: ["ihracat yasağı", "kuş gribi", "kuraklık", "kakao rekor", "export ban", "bird flu"]
+
+  PERAKENDE_TEKSTIL:
+    tickers: [BIMAS, MAVI, MGROS, SOKM]
+    keywords:
+      - "perakende"
+      - "market"
+      - "gıda enflasyonu"
+      - "asgari ücret"
+      - "tüketici güven"
+      - "perakende satış"
+      - "hazır giyim"
+      - "tekstil"
+      - "retail sales"
+      - "food inflation"
+      - "consumer confidence"
+    positive_cues: ["perakende satış arttı", "tüketici güveni yükseldi", "asgari ücret artışı", "retail growth"]
+    negative_cues: ["rekabet kurumu ceza", "tavan fiyat", "satış daraldı", "boykot", "antitrust fine"]
+
+  HOLDING_YATIRIM:
+    tickers: [AGHOL, ALARK, BERA, BINHO, BRYAT, DOHOL, ECZYT, GLYHO, KCHOL, PAHOL, SAHOL, TKFEN]
+    keywords:
+      - "yabancı yatırımcı"
+      - "bist 100"
+      - "borsa istanbul"
+      - "msci türkiye"
+      - "kredi notu"
+      - "ekonomi programı"
+      - "enflasyon raporu"
+      - "cari açık"
+      - "turkey upgrade"
+      - "foreign inflow"
+    positive_cues: ["yabancı girişi", "not artışı", "görünüm pozitif", "cari fazla", "foreign inflow", "upgrade"]
+    negative_cues: ["yabancı çıkışı", "not indirimi", "siyasi risk", "foreign outflow", "downgrade"]
+
+  TELEKOM:
+    tickers: [TCELL, TTKOM]
+    keywords:
+      - "telekom"
+      - "5g"
+      - "5g ihalesi"
+      - "btk"
+      - "fiber altyapı"
+      - "mobil abone"
+      - "imtiyaz sözleşmesi"
+      - "telecom"
+      - "5g auction"
+    positive_cues: ["imtiyaz uzat", "tarife artışı", "abone artışı", "5g teşvik", "arpu artışı"]
+    negative_cues: ["lisans ücreti yüksek", "btk ceza", "tavan tarife"]
+
+  MADENCILIK_ALTIN:
+    tickers: [CVKMD, TRALT, TRMET]
+    keywords:
+      - "altın"
+      - "ons altın"
+      - "madencilik"
+      - "altın madeni"
+      - "bakır fiyatı"
+      - "gümüş"
+      - "gold price"
+      - "spot gold"
+      - "copper price"
+      - "mining"
+    positive_cues: ["ons altın rekor", "altın yükseldi", "bakır yükseldi", "gold rally", "gold record"]
+    negative_cues: ["altın düştü", "çed iptal", "maden kazası", "ruhsat iptal", "gold drop"]
+
+  SAGLIK_SPOR:
+    tickers: [ECILC, FENER, MPARK]
+    keywords:
+      - "ilaç"
+      - "ilaç kuru"
+      - "ilaç zammı"
+      - "sağlık turizmi"
+      - "özel hastane"
+      - "sgk"
+      - "süper lig"
+      - "şampiyonlar ligi"
+      - "pharma"
+      - "healthcare"
+    positive_cues: ["ilaç kuru arttı", "ilaç zammı", "sağlık turizmi arttı", "şampiyonluk", "tur atladı"]
+    negative_cues: ["ilaç kuru sabit", "elendi", "puan kaybı"]
