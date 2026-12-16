@@ -22,12 +22,16 @@ _DIURNAL_BARS_PER_DAY = {
 }
 
 _TECH_FEATURE_COLS = (
+    "ret_5m",
     "ret_15m",
     "ret_1h",
     "ret_1d",
     "vol_anomaly_20",
     "atr_14",
     "atr_pct",
+    "close_pos_in_bar",
+    "intraday_vwap_dev",
+    "dist_from_day_high",
     "prev_close",
     "bench_ret_15m",
     "bench_ret_1h",
@@ -244,6 +248,7 @@ def compute_technical_context(
     )
 
     grp = work.groupby("ticker", sort=False)
+    work["ret_5m"] = grp["close"].pct_change(1)
     work["ret_15m"] = grp["close"].pct_change(bars_15m)
     work["ret_1h"] = grp["close"].pct_change(bars_1h)
     work["ret_1d"] = np.where(
@@ -251,6 +256,24 @@ def compute_technical_context(
         (work["close"] - work["prev_close"]) / work["prev_close"],
         np.nan,
     )
+
+    bar_range = work["high"] - work["low"]
+    work["close_pos_in_bar"] = np.where(
+        bar_range > 1e-8,
+        (work["close"] - work["low"]) / bar_range,
+        0.5,
+    )
+
+    # Strictly backward per-day cumulative VWAP deviation and distance from day high
+    typical_price = (work["high"] + work["low"] + work["close"]) / 3.0
+    work["_tp_vol"] = typical_price * work["volume"]
+    day_grp = work.groupby(["ticker", "_local_date"], sort=False)
+    cum_tp_vol = day_grp["_tp_vol"].cumsum()
+    cum_vol = day_grp["volume"].cumsum()
+    vwap = np.where(cum_vol > 0.0, cum_tp_vol / cum_vol, work["close"])
+    work["intraday_vwap_dev"] = np.where(vwap > 0.0, (work["close"] - vwap) / vwap, 0.0)
+    day_high = day_grp["high"].cummax()
+    work["dist_from_day_high"] = np.where(day_high > 0.0, (work["close"] - day_high) / day_high, 0.0)
 
     vol_mean = grp["volume"].transform(
         lambda s: s.rolling(int(cfg.vol_anomaly_window), min_periods=1).mean()
@@ -296,7 +319,7 @@ def compute_technical_context(
     work["rel_strength_15m"] = work["ret_15m"] - work["bench_ret_15m"]
     work["rel_strength_1h"] = work["ret_1h"] - work["bench_ret_1h"]
 
-    work = work.drop(columns=["_local_date", "_tr", "_has_benchmark"])
+    work = work.drop(columns=["_local_date", "_tr", "_tp_vol", "_has_benchmark"])
 
     for col in ("open", "high", "low", "close", "volume", *_TECH_FEATURE_COLS):
         work[col] = work[col].astype(np.float32)
@@ -491,6 +514,81 @@ def _build_first_bar_features(
     ]
 
 
+def _attach_intraday_post_news_5m(
+    intraday_df: pd.DataFrame,
+    tech_df: pd.DataFrame,
+    tz_name: str,
+) -> pd.DataFrame:
+    """Attach the first completed 5m reaction bar strictly after published_at_utc (post_news_5m regime).
+
+    Sets `decision_ts_utc = reaction_bar_close_ts` so downstream labeling enters strictly at the
+    next bar open (zero look-ahead), mirroring Overnight's `post_open_1005` regime.
+    """
+    if len(intraday_df) == 0 or len(tech_df) == 0:
+        return intraday_df
+
+    t_work = tech_df[["ticker", "timestamp", "bar_close_ts", "open", "high", "low", "close", "vol_anomaly_20"]].copy()
+    t_work["timestamp"] = _ensure_utc_ns(t_work["timestamp"])
+    t_work["bar_close_ts"] = _ensure_utc_ns(t_work["bar_close_ts"])
+    t_work = t_work.sort_values(["ticker", "timestamp"], kind="mergesort")
+
+    lookup: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+    for ticker, grp in t_work.groupby("ticker", sort=False):
+        ts_ns = grp["timestamp"].astype("int64").to_numpy()
+        close_ts_ns = grp["bar_close_ts"].astype("int64").to_numpy()
+        local_dates = grp["timestamp"].dt.tz_convert(tz_name).dt.date.to_numpy()
+        o = grp["open"].to_numpy(dtype=np.float64)
+        h = grp["high"].to_numpy(dtype=np.float64)
+        l = grp["low"].to_numpy(dtype=np.float64)
+        c = grp["close"].to_numpy(dtype=np.float64)
+        vol = grp["vol_anomaly_20"].to_numpy(dtype=np.float64)
+        rng = h - l
+        bar_ret = np.where(o > 0.0, (c - o) / o, 0.0).astype(np.float32)
+        bar_cpos = np.where(rng > 1e-8, (c - l) / rng, 0.5).astype(np.float32)
+        lookup[str(ticker)] = (ts_ns, close_ts_ns, local_dates, bar_ret, bar_cpos, vol.astype(np.float32), ts_ns)
+
+    ev_ts_idx = pd.DatetimeIndex(_ensure_utc_ns(intraday_df["published_at_utc"]))
+    ev_ts_ns = ev_ts_idx.asi8
+    ev_dates = ev_ts_idx.tz_convert(tz_name).date
+    tickers = intraday_df["ticker"].astype(str).tolist()
+
+    kept_pos: list[int] = []
+    dec_ns: list[int] = []
+    n_ret: list[float] = []
+    n_cpos: list[float] = []
+    n_vol: list[float] = []
+
+    for pos, (ticker, ts_val, ev_d) in enumerate(zip(tickers, ev_ts_ns, ev_dates)):
+        arrs = lookup.get(ticker)
+        if arrs is None:
+            continue
+        ts_arr, close_ts_arr, dates_arr, ret_arr, cpos_arr, vol_arr, _ = arrs
+        # First bar starting strictly after published_at_utc on the same trading day
+        idx = int(np.searchsorted(ts_arr, int(ts_val), side="right"))
+        if idx >= len(ts_arr) or dates_arr[idx] != ev_d:
+            continue
+        kept_pos.append(pos)
+        dec_ns.append(int(close_ts_arr[idx]))
+        n_ret.append(float(ret_arr[idx]))
+        n_cpos.append(float(cpos_arr[idx]))
+        n_vol.append(float(vol_arr[idx]))
+
+    if not kept_pos:
+        out = intraday_df.iloc[0:0].copy()
+        out["decision_ts_utc"] = pd.Series(pd.DatetimeIndex([], tz="UTC").as_unit("ns"), dtype="datetime64[ns, UTC]")
+        out["news_bar_ret"] = pd.Series(dtype="float32")
+        out["news_bar_close_pos"] = pd.Series(dtype="float32")
+        out["news_bar_vol_ratio"] = pd.Series(dtype="float32")
+        return out
+
+    out = intraday_df.iloc[kept_pos].copy().reset_index(drop=True)
+    out["decision_ts_utc"] = pd.to_datetime(dec_ns, unit="ns", utc=True).dt.as_unit("ns")
+    out["news_bar_ret"] = np.asarray(n_ret, dtype=np.float32)
+    out["news_bar_close_pos"] = np.asarray(n_cpos, dtype=np.float32)
+    out["news_bar_vol_ratio"] = np.asarray(n_vol, dtype=np.float32)
+    return out
+
+
 def route_and_align(
     events_df: pd.DataFrame,
     macro_grid_df: pd.DataFrame,
@@ -552,8 +650,14 @@ def route_and_align(
     # --- Kanal A: Intraday ---
     intraday_df = work.loc[intraday_mask].copy().reset_index(drop=True)
     if len(intraday_df) > 0:
+        in_local = pd.DatetimeIndex(intraday_df["published_at_utc"]).tz_convert(tz_name)
+        intraday_df["minutes_since_open"] = (
+            (in_local.hour.to_numpy() * 60 + in_local.minute.to_numpy()) - 600
+        ).astype(np.float32)
         intraday_df = _merge_macro_asof(intraday_df, macro_grid_df, left_time_col="published_at_utc")
         intraday_df = _merge_tech_asof(intraday_df, tech_df, left_time_col="published_at_utc")
+        if cfg.intraday_regime == "post_news_5m":
+            intraday_df = _attach_intraday_post_news_5m(intraday_df, tech_df, tz_name=tz_name)
 
     # --- Kanal B: Overnight ---
     work["_target_trading_date"] = overnight_targets

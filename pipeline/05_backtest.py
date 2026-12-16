@@ -48,6 +48,7 @@ class AblationReport:
     gate_reasons: list[str]
     threshold_sweep: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     rank_decile_sweep: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    precision_feed: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     catalyst_breakdown: dict[str, dict[str, Any]] = field(default_factory=dict)
     llm_catalyst_breakdown: dict[str, dict[str, Any]] = field(default_factory=dict)
     feature_importances: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
@@ -439,6 +440,7 @@ def run_ablation_backtest(
     metrics_by_variant: dict[str, BacktestMetrics] = {}
     sweep_by_variant: dict[str, list[dict[str, Any]]] = {}
     rank_by_variant: dict[str, list[dict[str, Any]]] = {}
+    precision_feed_by_variant: dict[str, list[dict[str, Any]]] = {}
     catalyst_by_variant: dict[str, dict[str, Any]] = {}
     llm_catalyst_by_variant: dict[str, dict[str, Any]] = {}
     importances_by_variant: dict[str, list[dict[str, Any]]] = {}
@@ -566,6 +568,57 @@ def run_ablation_backtest(
                 )
         rank_by_variant[variant] = rank_rows
 
+        # Precision-First Signal Feed Evaluation (Target Hit Precision y_true==1 + Lift vs Base Rate)
+        pfeed_rows: list[dict[str, Any]] = []
+        if len(wf_res.oof_df) > 0 and "y_true" in wf_res.oof_df.columns:
+            oof_v = wf_res.oof_df
+            base_rate = float(np.mean(oof_v["y_true"].to_numpy() == 1))
+
+            def _eval_bucket(bucket_name: str, sub_df: pd.DataFrame) -> None:
+                n_ev = int(len(sub_df))
+                if n_ev == 0:
+                    return
+                hit_prec = float(np.mean(sub_df["y_true"].to_numpy() == 1))
+                lift_pp = (hit_prec - base_rate) * 100.0
+                pfeed_rows.append(
+                    {
+                        "bucket": bucket_name,
+                        "n_events": n_ev,
+                        "base_rate": base_rate,
+                        "target_precision": hit_prec,
+                        "lift_pp": lift_pp,
+                        "mean_p_up": float(sub_df["p_up"].mean()),
+                    }
+                )
+
+            for top_q, lbl in ((0.02, "Top 2% (+10p)"), (0.05, "Top 5% (+10p)"), (0.10, "Top 10% (+5p)"), (0.20, "Top 20%")):
+                parts = [
+                    grp.nlargest(max(1, int(math.ceil(len(grp) * top_q))), "p_up")
+                    for _fid, grp in oof_v.groupby("fold_id", sort=True)
+                ]
+                _eval_bucket(lbl, pd.concat(parts, ignore_index=True))
+
+            # High-Consensus Top 5% (ensemble agreement: p_up_std <= fold median)
+            if "p_up_std" in oof_v.columns and float(oof_v["p_up_std"].max()) > 0.0:
+                cons_parts = []
+                for _fid, grp in oof_v.groupby("fold_id", sort=True):
+                    med_std = float(grp["p_up_std"].median())
+                    agreed = grp.loc[grp["p_up_std"] <= med_std]
+                    if len(agreed) > 0:
+                        k = max(1, int(math.ceil(len(grp) * 0.05)))
+                        cons_parts.append(agreed.nlargest(min(k, len(agreed)), "p_up"))
+                if cons_parts:
+                    _eval_bucket("Consensus Top 5% (+10p)", pd.concat(cons_parts, ignore_index=True))
+
+            # Bottom 5% (-10 puan Veto / Risk signal)
+            bot_parts = [
+                grp.nsmallest(max(1, int(math.ceil(len(grp) * 0.05))), "p_up")
+                for _fid, grp in oof_v.groupby("fold_id", sort=True)
+            ]
+            _eval_bucket("Bottom 5% (-10p Veto)", pd.concat(bot_parts, ignore_index=True))
+
+        precision_feed_by_variant[variant] = pfeed_rows
+
     tech_m = metrics_by_variant["tech_only"]
     full_m = metrics_by_variant["full_hybrid"]
 
@@ -601,6 +654,7 @@ def run_ablation_backtest(
         gate_reasons=reasons,
         threshold_sweep=sweep_by_variant,
         rank_decile_sweep=rank_by_variant,
+        precision_feed=precision_feed_by_variant,
         catalyst_breakdown=catalyst_by_variant,
         llm_catalyst_breakdown=llm_catalyst_by_variant,
         feature_importances=importances_by_variant,
@@ -659,6 +713,20 @@ def format_ablation_markdown(report: AblationReport) -> str:
                 lines.append(
                     f"| `{variant}` | {row['tau']:.2f} | {row['n_signals']} | {row['n_trades']} | "
                     f"{row['precision']:.2%} | {pf_str} | {row['sharpe_ratio']:.3f} | {row['total_return']:.2%} |"
+                )
+
+    if report.precision_feed and any(report.precision_feed.values()):
+        lines.append("")
+        lines.append("## Precision-First Signal Feed Evaluation (Bot `+10` / `-10` Puan Quality)")
+        lines.append("")
+        lines.append("| Variant | Bucket | Events | Base Rate | Target Hit Precision (`y=1`) | Lift vs Base | Avg `p_up` |")
+        lines.append("| --- | --- | ---: | ---: | ---: | ---: | ---: |")
+        for variant in ("tech_only", "nlp_macro_only", "full_hybrid"):
+            for row in report.precision_feed.get(variant, []):
+                lines.append(
+                    f"| `{variant}` | {row['bucket']} | {row['n_events']} | "
+                    f"{row['base_rate']:.2%} | **{row['target_precision']:.2%}** | "
+                    f"{row['lift_pp']:+.2f} pp | {row['mean_p_up']:.3f} |"
                 )
 
     if report.rank_decile_sweep and any(report.rank_decile_sweep.values()):

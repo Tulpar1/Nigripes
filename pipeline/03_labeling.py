@@ -99,13 +99,34 @@ def _scan_triple_barrier(
     bench_close_arr: np.ndarray,
     bench_entry_close: float,
     label_mode: str = "alpha",
+    mfe_target_pct: float = 0.015,
+    mfe_max_adverse_pct: float = 0.025,
+    directional_min_ret: float = 0.005,
 ) -> tuple[int, int, float]:
-    """Scan forward up to horizon_bars (already EOD-capped) for triple-barrier hit."""
+    """Scan forward up to horizon_bars (already EOD-capped) for triple-barrier, MFE, or directional hit."""
     end_idx = min(len(ts_ns) - 1, entry_idx + max(1, int(horizon_bars)) - 1)
     label = 0
     hit_idx = end_idx
     last_bench_close = bench_entry_close
     end_bench_close = bench_entry_close
+
+    if label_mode == "directional_up":
+        bar_ts = int(ts_ns[end_idx])
+        b_pos = int(np.searchsorted(bench_ts_ns, bar_ts))
+        if b_pos < len(bench_ts_ns) and int(bench_ts_ns[b_pos]) == bar_ts:
+            b_close = float(bench_close_arr[b_pos])
+            if np.isfinite(b_close):
+                end_bench_close = b_close
+        end_ret = (float(close_arr[end_idx]) - entry_price) / entry_price
+        if end_ret >= float(directional_min_ret):
+            label = 1
+        elif end_ret <= -float(directional_min_ret):
+            label = -1
+        else:
+            label = 0
+        label_end_ts_ns = int(ts_ns[end_idx]) + bar_duration_ns
+        realized_alpha = end_ret - (end_bench_close - bench_entry_price) / bench_entry_price
+        return label, label_end_ts_ns, realized_alpha
 
     for j in range(entry_idx, end_idx + 1):
         bar_ts = int(ts_ns[j])
@@ -121,7 +142,10 @@ def _scan_triple_barrier(
         alpha_high = stock_high_ret - bench_ret
         alpha_low = stock_low_ret - bench_ret
 
-        if label_mode == "absolute":
+        if label_mode == "mfe_up":
+            hit_tp = stock_high_ret >= float(mfe_target_pct)
+            hit_sl = stock_low_ret <= -float(mfe_max_adverse_pct)
+        elif label_mode == "absolute":
             hit_tp = stock_high_ret >= tp_pct
             hit_sl = stock_low_ret <= -sl_pct
         elif label_mode == "absolute_and_alpha":
@@ -219,7 +243,10 @@ def label_multi_horizon(
     if channel not in ("intraday", "overnight"):
         raise ValueError(f"Unsupported channel: {channel!r}. Expected 'intraday' or 'overnight'.")
 
-    time_col = "published_at_utc" if channel == "intraday" else "decision_ts_utc"
+    use_decision_ts = (channel == "overnight") or (
+        channel == "intraday" and "decision_ts_utc" in events_df.columns
+    )
+    time_col = "decision_ts_utc" if use_decision_ts else "published_at_utc"
     if len(events_df) == 0:
         return _empty_labeled_frame(events_df)
 
@@ -264,13 +291,13 @@ def label_multi_horizon(
             continue
 
         ts_ns, tod_sec, open_arr, high_arr, low_arr, close_arr = bars
-        if channel == "intraday":
-            entry_idx = int(np.searchsorted(ts_ns, int(ev_ts_ns), side="right"))
+        if use_decision_ts:
+            entry_idx = int(np.searchsorted(ts_ns, int(ev_ts_ns), side="left"))
             if entry_idx >= len(ts_ns) or int(tod_sec[entry_idx]) >= eod_cap_sec:
                 continue
         else:
-            entry_idx = int(np.searchsorted(ts_ns, int(ev_ts_ns), side="left"))
-            if entry_idx >= len(ts_ns):
+            entry_idx = int(np.searchsorted(ts_ns, int(ev_ts_ns), side="right"))
+            if entry_idx >= len(ts_ns) or int(tod_sec[entry_idx]) >= eod_cap_sec:
                 continue
 
         entry_ts_ns = int(ts_ns[entry_idx])
@@ -315,6 +342,9 @@ def label_multi_horizon(
             bench_close_arr=bench_close,
             bench_entry_close=bench_entry_close,
             label_mode=cfg.label_mode,
+            mfe_target_pct=cfg.mfe_target_pct,
+            mfe_max_adverse_pct=cfg.mfe_max_adverse_pct,
+            directional_min_ret=cfg.directional_min_ret,
         )
         y_mid, end_mid_ns, alpha_mid = _scan_triple_barrier(
             entry_idx=entry_idx,
@@ -332,6 +362,9 @@ def label_multi_horizon(
             bench_close_arr=bench_close,
             bench_entry_close=bench_entry_close,
             label_mode=cfg.label_mode,
+            mfe_target_pct=cfg.mfe_target_pct,
+            mfe_max_adverse_pct=cfg.mfe_max_adverse_pct,
+            directional_min_ret=cfg.directional_min_ret,
         )
 
         kept_positions.append(pos)

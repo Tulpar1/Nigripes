@@ -30,6 +30,7 @@ dedup:
 
 routing:
   overnight_regime: "post_open_1005"
+  intraday_regime: "post_news_5m"
   intraday_start: "10:05"
   intraday_end: "17:30"
   eod_cap_time: "17:55"
@@ -48,7 +49,10 @@ labeling:
   sl_atr_mult: 1.5
   min_barrier_pct: 0.010
   eod_cap_time: "17:55"
-  label_mode: "absolute"
+  label_mode: "mfe_up"
+  mfe_target_pct: 0.015
+  mfe_max_adverse_pct: 0.025
+  directional_min_ret: 0.005
 
 training:
   train_months: 18
@@ -74,6 +78,7 @@ training:
   compact_tech_features: true
   drop_raw_macro_counts: true
   use_catboost_ensemble: true
+  use_xgboost_ensemble: true
   use_return_sample_weights: true
   random_state: 42
 

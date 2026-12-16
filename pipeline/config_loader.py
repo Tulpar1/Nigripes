@@ -34,6 +34,7 @@ class DedupConfig(BaseModel):
 
 class RoutingConfig(BaseModel):
     overnight_regime: Literal["post_open_1005", "pre_open_0955"] = "post_open_1005"
+    intraday_regime: Literal["immediate", "post_news_5m"] = "immediate"
     intraday_start: str = "10:05"
     intraday_end: str = "17:30"
     eod_cap_time: str = "17:55"
@@ -53,7 +54,10 @@ class LabelingConfig(BaseModel):
     sl_atr_mult: float = 1.0
     min_barrier_pct: float = 0.008
     eod_cap_time: str = "17:55"
-    label_mode: Literal["alpha", "absolute", "absolute_and_alpha"] = "alpha"
+    label_mode: Literal["alpha", "absolute", "absolute_and_alpha", "mfe_up", "directional_up"] = "alpha"
+    mfe_target_pct: float = 0.015
+    mfe_max_adverse_pct: float = 0.025
+    directional_min_ret: float = 0.005
 
 
 class TrainingConfig(BaseModel):
@@ -80,6 +84,7 @@ class TrainingConfig(BaseModel):
     compact_tech_features: bool = False
     drop_raw_macro_counts: bool = False
     use_catboost_ensemble: bool = False
+    use_xgboost_ensemble: bool = False
     use_return_sample_weights: bool = False
     random_state: int = 42
 

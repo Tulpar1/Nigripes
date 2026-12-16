@@ -27,19 +27,33 @@ _TECH_PREFIXES = (
     "rel_strength_",
     "bench_ret_",
     "first_5m_",
+    "news_bar_",
 )
 _TECH_EXACT = {
     "atr_14",
     "atr_pct",
     "opening_gap_ratio",
+    "close_pos_in_bar",
+    "intraday_vwap_dev",
+    "dist_from_day_high",
+    "minutes_since_open",
 }
 _COMPACT_TECH_COLS = frozenset(
     {
-        "vol_anomaly_20",
+        "ret_5m",
+        "ret_15m",
         "ret_1h",
+        "vol_anomaly_20",
         "rel_strength_1h",
         "bench_ret_1h",
         "bench_ret_1d",
+        "close_pos_in_bar",
+        "intraday_vwap_dev",
+        "dist_from_day_high",
+        "minutes_since_open",
+        "news_bar_ret",
+        "news_bar_close_pos",
+        "news_bar_vol_ratio",
         "opening_gap_ratio",
         "first_5m_ret",
         "first_5m_vol_ratio",
@@ -473,23 +487,28 @@ def _prepare_feature_frame(
 
 
 class _BlendClassifier:
-    """50/50 probability ensemble of LightGBM + CatBoost with canonical class alignment."""
+    """Equal-weight probability ensemble (LightGBM + CatBoost + XGBoost) with disagreement tracking."""
 
-    def __init__(self, lgbm_model: Any, cat_model: Any) -> None:
-        self.lgbm_model = lgbm_model
-        self.cat_model = cat_model
+    def __init__(self, models: list[Any]) -> None:
+        self.models = list(models)
+        self.lgbm_model = models[0]
         self.classes_ = np.array(_CANONICAL_CLASSES, dtype=np.int64)
-        self.booster_ = getattr(lgbm_model, "booster_", None)
-        if hasattr(lgbm_model, "feature_importances_"):
-            self.feature_importances_ = lgbm_model.feature_importances_
+        self.booster_ = getattr(self.lgbm_model, "booster_", None)
+        if hasattr(self.lgbm_model, "feature_importances_"):
+            self.feature_importances_ = self.lgbm_model.feature_importances_
 
     def predict_proba(self, X: Any) -> np.ndarray:
-        p_lgb = predict_aligned_proba(self.lgbm_model, X)
-        p_cat = predict_aligned_proba(self.cat_model, X)
-        p = 0.5 * p_lgb + 0.5 * p_cat
+        preds = [predict_aligned_proba(m, X) for m in self.models]
+        p = np.mean(preds, axis=0)
         row_sums = p.sum(axis=1, keepdims=True)
         row_sums = np.where(row_sums <= 0.0, 1.0, row_sums)
         return p / row_sums
+
+    def predict_p_up_std(self, X: Any) -> np.ndarray:
+        if len(self.models) < 2:
+            return np.zeros(len(X), dtype=np.float32)
+        p_ups = np.stack([predict_aligned_proba(m, X)[:, 2] for m in self.models], axis=0)
+        return np.std(p_ups, axis=0).astype(np.float32)
 
 
 def _fit_lgbm_classifier(
@@ -528,6 +547,8 @@ def _fit_lgbm_classifier(
     model = lgb.LGBMClassifier(**params)
     model.fit(X_train, y_train, sample_weight=sample_weight)
 
+    ensemble_models: list[Any] = [model]
+
     if cfg.use_catboost_ensemble:
         try:
             from catboost import CatBoostClassifier
@@ -544,10 +565,42 @@ def _fit_lgbm_classifier(
                 verbose=0,
             )
             cb.fit(X_train, y_train, sample_weight=sample_weight)
-            return _BlendClassifier(lgbm_model=model, cat_model=cb)
+            ensemble_models.append(cb)
         except Exception:
             pass
 
+    if cfg.use_xgboost_ensemble:
+        try:
+            from xgboost import XGBClassifier
+
+            xgb_obj = "binary:logistic" if len(unique_classes) == 2 else "multi:softprob"
+            xgb = XGBClassifier(
+                n_estimators=max(120, int(cfg.lgbm_n_estimators)),
+                max_depth=int(cfg.lgbm_max_depth),
+                learning_rate=float(cfg.lgbm_learning_rate),
+                subsample=0.8,
+                colsample_bytree=float(cfg.lgbm_colsample_bytree),
+                reg_alpha=float(cfg.lgbm_reg_alpha),
+                reg_lambda=float(cfg.lgbm_reg_lambda),
+                objective=xgb_obj,
+                tree_method="hist",
+                random_state=int(cfg.random_state),
+                n_jobs=-1,
+                verbosity=0,
+            )
+            if len(unique_classes) == 2:
+                xgb.fit(X_train, y_train, sample_weight=sample_weight)
+            else:
+                cls_map = {int(c): i for i, c in enumerate(unique_classes)}
+                y_mapped = np.array([cls_map[int(v)] for v in y_train], dtype=np.int64)
+                xgb.fit(X_train, y_mapped, sample_weight=sample_weight)
+                xgb.classes_ = unique_classes
+            ensemble_models.append(xgb)
+        except Exception:
+            pass
+
+    if len(ensemble_models) > 1:
+        return _BlendClassifier(ensemble_models)
     return model
 
 
@@ -707,6 +760,9 @@ def train_ablation_suite(
                     if "opening_gap_ratio" in tech_base_cols and "opening_gap_ratio" in slice_df.columns:
                         gap = pd.to_numeric(slice_df["opening_gap_ratio"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
                         target_dict["syn_llm_dir_x_gap"] = (l_dir * gap).astype(np.float32)
+                    if "news_bar_ret" in tech_base_cols and "news_bar_ret" in slice_df.columns:
+                        nb_ret = pd.to_numeric(slice_df["news_bar_ret"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+                        target_dict["syn_llm_dir_x_newsbar"] = (l_dir * nb_ret).astype(np.float32)
 
                 _add_synergy(work.iloc[tr_idx], extra_tr)
                 _add_synergy(work.iloc[cal_idx], extra_cal)
@@ -730,6 +786,11 @@ def train_ablation_suite(
                 method=cfg.calibration_method,
             )
             test_probs = predict_aligned_proba(calibrator, X_te)
+            test_p_up_std = (
+                base_model.predict_p_up_std(X_te)
+                if hasattr(base_model, "predict_p_up_std")
+                else np.zeros(len(te_idx), dtype=np.float32)
+            )
 
             te_slice = work.iloc[te_idx]
             fold_oof = pd.DataFrame(
@@ -765,6 +826,7 @@ def train_ablation_suite(
                     "p_down": test_probs[:, 0].astype(np.float32),
                     "p_neutral": test_probs[:, 1].astype(np.float32),
                     "p_up": test_probs[:, 2].astype(np.float32),
+                    "p_up_std": test_p_up_std.astype(np.float32),
                 }
             )
             oof_chunks.append(fold_oof)
