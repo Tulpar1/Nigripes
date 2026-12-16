@@ -64,6 +64,7 @@ _SHORT_ONLY_TECH_COLS = frozenset({"first_5m_ret", "first_5m_vol_ratio"})
 _NLP_MACRO_PREFIXES = (
     "zs_fin_",
     "llm_",
+    "kap_",
     "overnight_news_",
     "tr_macro_",
     "global_macro_",
@@ -862,6 +863,20 @@ def train_ablation_suite(
                     if "news_bar_ret" in tech_base_cols and "news_bar_ret" in slice_df.columns:
                         nb_ret = pd.to_numeric(slice_df["news_bar_ret"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
                         target_dict["syn_llm_dir_x_newsbar"] = (l_dir * nb_ret).astype(np.float32)
+                    if "kap_signal_score" in slice_df.columns:
+                        k_sig = pd.to_numeric(slice_df["kap_signal_score"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+                        vol_col = (
+                            "news_bar_vol_ratio"
+                            if ("news_bar_vol_ratio" in tech_base_cols and "news_bar_vol_ratio" in slice_df.columns)
+                            else ("vol_anomaly_20" if ("vol_anomaly_20" in tech_base_cols and "vol_anomaly_20" in slice_df.columns) else None)
+                        )
+                        if vol_col is not None:
+                            k_vol = np.clip(
+                                pd.to_numeric(slice_df[vol_col], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32),
+                                0.0,
+                                20.0,
+                            )
+                            target_dict["syn_kap_x_vol"] = (k_sig * np.log1p(k_vol)).astype(np.float32)
 
                 _add_synergy(work.iloc[tr_idx], extra_tr)
                 _add_synergy(work.iloc[cal_idx], extra_cal)
@@ -920,6 +935,16 @@ def train_ablation_suite(
                     "llm_materiality": (
                         pd.to_numeric(te_slice["llm_materiality"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
                         if "llm_materiality" in te_slice.columns
+                        else np.zeros(len(te_idx), dtype=np.float32)
+                    ),
+                    "kap_is_official": (
+                        pd.to_numeric(te_slice["kap_is_official"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+                        if "kap_is_official" in te_slice.columns
+                        else np.zeros(len(te_idx), dtype=np.float32)
+                    ),
+                    "kap_signal_score": (
+                        pd.to_numeric(te_slice["kap_signal_score"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+                        if "kap_signal_score" in te_slice.columns
                         else np.zeros(len(te_idx), dtype=np.float32)
                     ),
                     "p_down": test_probs[:, 0].astype(np.float32),

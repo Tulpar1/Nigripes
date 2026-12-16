@@ -783,6 +783,38 @@ def route_and_align(
                     row_dict["llm_confidence"] = np.float32(np.max(llm_cf))
                 row_dict["llm_impact_signed"] = np.float32(np.dot(weights, llm_imp))
                 row_dict["llm_impact_extreme"] = np.float32(llm_imp[ext_imp_idx])
+            if "kap_signal_score" in grp_sorted.columns:
+                kap_sig = pd.to_numeric(grp_sorted["kap_signal_score"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+                ext_kap_idx = int(np.argmax(np.abs(kap_sig)))
+                row_dict["kap_is_official"] = np.float32(
+                    np.max(pd.to_numeric(grp_sorted["kap_is_official"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64))
+                )
+                row_dict["kap_bedelsiz_pct"] = np.float32(
+                    np.max(pd.to_numeric(grp_sorted["kap_bedelsiz_pct"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64))
+                )
+                row_dict["kap_bedelli_pct"] = np.float32(
+                    np.max(pd.to_numeric(grp_sorted["kap_bedelli_pct"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64))
+                )
+                row_dict["kap_terp_factor"] = np.float32(
+                    np.min(pd.to_numeric(grp_sorted["kap_terp_factor"], errors="coerce").fillna(1.0).to_numpy(dtype=np.float64))
+                )
+                row_dict["kap_spk_stage"] = np.float32(
+                    np.max(pd.to_numeric(grp_sorted["kap_spk_stage"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64))
+                )
+                row_dict["kap_contract_rev_pct"] = np.float32(
+                    np.max(pd.to_numeric(grp_sorted["kap_contract_rev_pct"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64))
+                )
+                row_dict["kap_dividend_signal"] = np.float32(
+                    pd.to_numeric(grp_sorted["kap_dividend_signal"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)[ext_kap_idx]
+                )
+                row_dict["kap_buyback_signal"] = np.float32(
+                    np.max(pd.to_numeric(grp_sorted["kap_buyback_signal"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64))
+                )
+                row_dict["kap_event_polarity"] = np.float32(
+                    pd.to_numeric(grp_sorted["kap_event_polarity"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)[ext_kap_idx]
+                )
+                row_dict["kap_signal_score"] = np.float32(kap_sig[ext_kap_idx])
+                row_dict["kap_event_strength"] = np.float32(np.max(np.abs(kap_sig)))
             if avg_emb is not None:
                 row_dict["embedding"] = avg_emb
             agg_rows.append(row_dict)

@@ -51,6 +51,7 @@ class AblationReport:
     precision_feed: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     catalyst_breakdown: dict[str, dict[str, Any]] = field(default_factory=dict)
     llm_catalyst_breakdown: dict[str, dict[str, Any]] = field(default_factory=dict)
+    kap_module_breakdown: list[dict[str, Any]] = field(default_factory=list)
     feature_importances: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
 
@@ -648,6 +649,48 @@ def run_ablation_backtest(
         f"[{'PASS' if cond3 else 'FAIL'}] full_hybrid profitable folds ratio ({positive_ratio:.2%}) >= 50%"
     )
 
+    # Independent KAP Module Evaluation (evaluated on full_hybrid OOF rows)
+    kap_module_rows: list[dict[str, Any]] = []
+    full_oof = ablation_results["full_hybrid"].oof_df if "full_hybrid" in ablation_results else pd.DataFrame()
+    if len(full_oof) > 0 and "kap_signal_score" in full_oof.columns and "y_true" in full_oof.columns:
+        base_rate_all = float(np.mean(full_oof["y_true"].to_numpy() == 1))
+        k_sig = pd.to_numeric(full_oof["kap_signal_score"], errors="coerce").fillna(0.0).to_numpy()
+        zero_tau_cfg = cfg.model_copy(update={"min_confidence_tau": 0.0})
+
+        def _eval_kap_slice(label: str, mask: np.ndarray) -> None:
+            sub = full_oof.loc[mask]
+            n_ev = int(len(sub))
+            if n_ev == 0:
+                return
+            hit_prec = float(np.mean(sub["y_true"].to_numpy() == 1))
+            km, _ = simulate_head_backtest(
+                oof_df=sub,
+                ohlcv_df=ohlcv_df,
+                horizon_bars=horizon_bars,
+                cfg=zero_tau_cfg,
+                eod_cap_time=eod_cap_time,
+                ticker_bars=shared_ticker_bars,
+            )
+            kap_module_rows.append(
+                {
+                    "slice": label,
+                    "n_events": n_ev,
+                    "base_rate": base_rate_all,
+                    "target_precision": hit_prec,
+                    "lift_pp": (hit_prec - base_rate_all) * 100.0,
+                    "n_trades": km.n_trades,
+                    "profit_factor": km.profit_factor,
+                    "total_return": km.total_return,
+                }
+            )
+
+        _eval_kap_slice("KAP Bullish (score >= +0.8)", k_sig >= 0.8)
+        _eval_kap_slice("KAP Strong Bullish (score >= +1.2)", k_sig >= 1.2)
+        _eval_kap_slice("KAP Bearish/Bedelli Veto (score <= -0.8)", k_sig <= -0.8)
+        # Hybrid + KAP intersection (KAP Bullish & top 25% of full_hybrid p_up)
+        p75 = float(np.quantile(full_oof["p_up"].to_numpy(), 0.75)) if len(full_oof) > 0 else 0.5
+        _eval_kap_slice("KAP Bullish + Hybrid Top 25%", (k_sig >= 0.8) & (full_oof["p_up"].to_numpy() >= p75))
+
     return AblationReport(
         results=metrics_by_variant,
         gate_passed=bool(cond1 and cond2 and cond3),
@@ -657,6 +700,7 @@ def run_ablation_backtest(
         precision_feed=precision_feed_by_variant,
         catalyst_breakdown=catalyst_by_variant,
         llm_catalyst_breakdown=llm_catalyst_by_variant,
+        kap_module_breakdown=kap_module_rows,
         feature_importances=importances_by_variant,
     )
 
@@ -763,7 +807,7 @@ def format_ablation_markdown(report: AblationReport) -> str:
 
     if report.llm_catalyst_breakdown:
         lines.append("")
-        lines.append("## Qwen2.5-7B High-Impact Catalyst Breakdown (`llm_is_catalyst=1 & llm_materiality>=2`)")
+        lines.append("## Qwen2.5-14B High-Impact Catalyst Breakdown (`llm_is_catalyst=1 & llm_materiality>=2`)")
         lines.append("")
         lines.append("| Variant | LLM Catalyst Events | ROC-AUC (UP) | Trades | Precision | PF |")
         lines.append("| --- | ---: | ---: | ---: | ---: | ---: |")
@@ -776,6 +820,21 @@ def format_ablation_markdown(report: AblationReport) -> str:
             lines.append(
                 f"| `{variant}` | {lb['n_events']} | {lb['roc_auc_up']:.3f} | "
                 f"{lb['n_trades']} | {lb['precision']:.2%} | {pf_str} |"
+            )
+
+    if report.kap_module_breakdown:
+        lines.append("")
+        lines.append("## Independent KAP Analyzer Breakdown (Structured Bedelsiz/Bedelli/Yeni Is/Temettu/Geri Alim)")
+        lines.append("")
+        lines.append("| KAP Slice | Events | Base Rate | Target Hit Precision (`y=1`) | Lift vs Base | Trades | PF | Total Return |")
+        lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+        for row in report.kap_module_breakdown:
+            pf_val = float(row["profit_factor"])
+            pf_str = "inf" if math.isinf(pf_val) else f"{pf_val:.3f}"
+            lines.append(
+                f"| {row['slice']} | {row['n_events']} | {row['base_rate']:.2%} | "
+                f"**{row['target_precision']:.2%}** | {row['lift_pp']:+.2f} pp | "
+                f"{row['n_trades']} | {pf_str} | {row['total_return']:.2%} |"
             )
 
     if report.feature_importances and any(report.feature_importances.values()):
