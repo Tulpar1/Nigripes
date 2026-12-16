@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Data & runtime artifacts (synced separately via Google Drive)
+data/
+artifacts/
+reports/
+*.parquet
+
+# SDD scratch workspace
+.superpowers/
+
+# OS
+.DS_Store
+Thumbs.db
+

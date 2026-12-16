@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "news-ml-signal-engine"
+version = "0.1.0"
+description = "BIST News-Driven ML Signal Engine"
+requires-python = ">=3.10"
+dependencies = [
+    "pandas",
+    "pyarrow",
+    "numpy",
+    "scikit-learn",
+    "lightgbm",
+    "pydantic>=2",
+    "pyyaml",
+    "pytest",
+]
+
+[tool.setuptools.packages.find]
+include = ["pipeline*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
