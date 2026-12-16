@@ -582,7 +582,7 @@ def _attach_intraday_post_news_5m(
         return out
 
     out = intraday_df.iloc[kept_pos].copy().reset_index(drop=True)
-    out["decision_ts_utc"] = pd.to_datetime(dec_ns, unit="ns", utc=True).dt.as_unit("ns")
+    out["decision_ts_utc"] = pd.to_datetime(dec_ns, unit="ns", utc=True).as_unit("ns")
     out["news_bar_ret"] = np.asarray(n_ret, dtype=np.float32)
     out["news_bar_close_pos"] = np.asarray(n_cpos, dtype=np.float32)
     out["news_bar_vol_ratio"] = np.asarray(n_vol, dtype=np.float32)
