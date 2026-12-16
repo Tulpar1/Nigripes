@@ -389,12 +389,103 @@ class _GpuL2LogReg:
         return exps / np.sum(exps, axis=1, keepdims=True)
 
 
-def _make_text_logreg(C: float, random_state: int) -> Any:
-    """Use CUDA PyTorch L2 LogReg when GPU is available (10-20x faster on A100), else sklearn CPU."""
+class _GpuMlpBlendTextStacker:
+    """CUDA PyTorch regularized MLP + L2 LogReg 50/50 blend on 1024-d embeddings (non-linear text signal)."""
+
+    def __init__(self, C: float = 0.02, hidden_dim: int = 128, epochs: int = 25, seed: int = 42) -> None:
+        self.linear = _GpuL2LogReg(C=C, max_iter=80)
+        self.hidden_dim = int(hidden_dim)
+        self.epochs = int(epochs)
+        self.seed = int(seed)
+        self.classes_: np.ndarray = np.array([0, 1], dtype=np.int64)
+        self.coef_: np.ndarray = np.zeros((1, 1), dtype=np.float32)
+        self.intercept_: np.ndarray = np.zeros((1,), dtype=np.float32)
+        self._mlp: Any = None
+        self._out_dim: int = 1
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> "_GpuMlpBlendTextStacker":
+        import torch
+        import torch.nn as nn
+
+        self.linear.fit(X, y)
+        self.classes_ = self.linear.classes_
+        self.coef_ = self.linear.coef_
+        self.intercept_ = self.linear.intercept_
+
+        n_samples, n_features = X.shape
+        if n_samples < 32:
+            self._mlp = None
+            return self
+
+        torch.manual_seed(self.seed)
+        device = torch.device("cuda")
+        is_binary = len(self.classes_) == 2
+        self._out_dim = 1 if is_binary else len(self.classes_)
+
+        mlp = nn.Sequential(
+            nn.Linear(n_features, self.hidden_dim),
+            nn.LayerNorm(self.hidden_dim),
+            nn.GELU(),
+            nn.Dropout(0.45),
+            nn.Linear(self.hidden_dim, self._out_dim),
+        ).to(device)
+
+        X_t = torch.as_tensor(X, dtype=torch.float32, device=device)
+        if is_binary:
+            y_t = torch.as_tensor((y == self.classes_[1]).astype(np.float32), dtype=torch.float32, device=device)
+            loss_fn = nn.BCEWithLogitsLoss()
+        else:
+            cls_to_idx = {int(c): i for i, c in enumerate(self.classes_)}
+            y_t = torch.as_tensor([cls_to_idx[int(v)] for v in y], dtype=torch.long, device=device)
+            loss_fn = nn.CrossEntropyLoss()
+
+        opt = torch.optim.AdamW(mlp.parameters(), lr=1.5e-3, weight_decay=0.05)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=self.epochs)
+        bs = min(256, max(32, n_samples // 8))
+
+        mlp.train()
+        for _ in range(self.epochs):
+            perm = torch.randperm(n_samples, device=device)
+            for s in range(0, n_samples, bs):
+                idx = perm[s : s + bs]
+                opt.zero_grad()
+                out = mlp(X_t[idx])
+                loss = loss_fn(out.squeeze(-1) if is_binary else out, y_t[idx])
+                loss.backward()
+                opt.step()
+            sched.step()
+
+        mlp.eval()
+        self._mlp = mlp.cpu()
+        return self
+
+    def predict_proba(self, X: np.ndarray) -> np.ndarray:
+        p_lin = self.linear.predict_proba(X)
+        if self._mlp is None:
+            return p_lin
+        import torch
+
+        with torch.no_grad():
+            logits = self._mlp(torch.as_tensor(X, dtype=torch.float32)).numpy().astype(np.float64)
+        if self._out_dim == 1:
+            logits = np.clip(logits.reshape(-1), -60.0, 60.0)
+            p1 = 1.0 / (1.0 + np.exp(-logits))
+            p_mlp = np.column_stack([1.0 - p1, p1])
+        else:
+            logits = logits - np.max(logits, axis=1, keepdims=True)
+            exps = np.exp(np.clip(logits, -60.0, 60.0))
+            p_mlp = exps / np.sum(exps, axis=1, keepdims=True)
+        return 0.5 * p_lin + 0.5 * p_mlp
+
+
+def _make_text_logreg(C: float, random_state: int, use_neural: bool = False) -> Any:
+    """Use CUDA PyTorch MLP+L2 blend or L2 LogReg when GPU is available, else sklearn CPU."""
     try:
         import torch
 
         if torch.cuda.is_available():
+            if use_neural:
+                return _GpuMlpBlendTextStacker(C=C, hidden_dim=128, epochs=25, seed=random_state)
             return _GpuL2LogReg(C=C, max_iter=80)
     except Exception:
         pass
@@ -430,11 +521,19 @@ def fit_oof_text_stacker(
                 oof_feats[val_idx, 0] = float(np.mean(y_tr == -1))
                 oof_feats[val_idx, 1] = float(np.mean(y_tr == 1))
                 continue
-            clf = _make_text_logreg(C=float(cfg.logreg_c), random_state=int(cfg.random_state))
+            clf = _make_text_logreg(
+                C=float(cfg.logreg_c),
+                random_state=int(cfg.random_state),
+                use_neural=bool(cfg.use_neural_text_stacker),
+            )
             clf.fit(X_arr[tr_idx], y_tr)
             oof_feats[val_idx] = _extract_down_up_probs(clf, X_arr[val_idx])
 
-    full_clf = _make_text_logreg(C=float(cfg.logreg_c), random_state=int(cfg.random_state))
+    full_clf = _make_text_logreg(
+        C=float(cfg.logreg_c),
+        random_state=int(cfg.random_state),
+        use_neural=bool(cfg.use_neural_text_stacker),
+    )
     full_clf.fit(X_arr, y_arr)
     return oof_feats, full_clf
 

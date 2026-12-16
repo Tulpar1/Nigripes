@@ -85,6 +85,7 @@ class TrainingConfig(BaseModel):
     drop_raw_macro_counts: bool = False
     use_catboost_ensemble: bool = False
     use_xgboost_ensemble: bool = False
+    use_neural_text_stacker: bool = False
     use_return_sample_weights: bool = False
     random_state: int = 42
 

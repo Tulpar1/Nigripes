@@ -775,6 +775,12 @@ def route_and_align(
                 row_dict["llm_surprise"] = np.float32(np.max(llm_surp))
                 row_dict["llm_materiality"] = np.float32(np.max(llm_mat))
                 row_dict["llm_is_catalyst"] = np.float32(np.max(llm_cat))
+                if "llm_priced_in" in grp_sorted.columns:
+                    llm_pr = pd.to_numeric(grp_sorted["llm_priced_in"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+                    row_dict["llm_priced_in"] = np.float32(np.dot(weights, llm_pr))
+                if "llm_confidence" in grp_sorted.columns:
+                    llm_cf = pd.to_numeric(grp_sorted["llm_confidence"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+                    row_dict["llm_confidence"] = np.float32(np.max(llm_cf))
                 row_dict["llm_impact_signed"] = np.float32(np.dot(weights, llm_imp))
                 row_dict["llm_impact_extreme"] = np.float32(llm_imp[ext_imp_idx])
             if avg_emb is not None:

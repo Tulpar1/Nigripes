@@ -79,6 +79,7 @@ training:
   drop_raw_macro_counts: true
   use_catboost_ensemble: true
   use_xgboost_ensemble: true
+  use_neural_text_stacker: true
   use_return_sample_weights: true
   random_state: 42
 
