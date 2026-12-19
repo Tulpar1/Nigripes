@@ -494,6 +494,7 @@ def run_ablation_backtest(
     cfg: BacktestConfig,
     eod_cap_time: str = "17:55",
     sweep_taus: tuple[float, ...] = (0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55),
+    tz_name: str = "Europe/Istanbul",
 ) -> AblationReport:
     """Run pessimistic backtest on all 3 ablation baselines, threshold sweep, and Go/No-Go gate."""
     metrics_by_variant: dict[str, BacktestMetrics] = {}
