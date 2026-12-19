@@ -788,6 +788,7 @@ def run_ablation_backtest(
         llm_cat = _col("llm_is_catalyst", 0.0)
         llm_dir = _col("llm_direction", 0.0)
         llm_pr = _col("llm_priced_in", 0.0)
+        llm_conf = _col("llm_confidence", 0.0)
         kap_sig = _col("kap_signal_score", 0.0)
         kap_bedelli = _col("kap_bedelli_pct", 0.0)
         bench_1h = _col("bench_ret_1h", 0.0)
@@ -815,20 +816,29 @@ def run_ablation_backtest(
         # Per-fold top-Q% masks for ML consensus (strictly causal per fold)
         top25_mask = np.zeros(len(sf), dtype=bool)
         top15_cons_mask = np.zeros(len(sf), dtype=bool)
+        top10_mask = np.zeros(len(sf), dtype=bool)
+        top5_mask = np.zeros(len(sf), dtype=bool)
         bot5_mask = np.zeros(len(sf), dtype=bool)
         for _fid, grp in sf.groupby("fold_id", sort=True):
             idx = grp.index.to_numpy()
             q75 = float(grp["p_up"].quantile(0.75))
             q85 = float(grp["p_up"].quantile(0.85))
+            q90 = float(grp["p_up"].quantile(0.90))
+            q95 = float(grp["p_up"].quantile(0.95))
             q05 = float(grp["p_up"].quantile(0.05))
             med_std = float(grp["p_up_std"].median()) if "p_up_std" in grp.columns else 1.0
             top25_mask[idx] = grp["p_up"].to_numpy() >= q75
             top15_cons_mask[idx] = (grp["p_up"].to_numpy() >= q85) & (
                 grp["p_up_std"].to_numpy() <= med_std if "p_up_std" in grp.columns else True
             )
+            top10_mask[idx] = grp["p_up"].to_numpy() >= q90
+            top5_mask[idx] = grp["p_up"].to_numpy() >= q95
             bot5_mask[idx] = grp["p_up"].to_numpy() <= q05
 
+        high_conf = (llm_conf >= 2.0) | (kap_sig >= 1.2)
         l4_full = l3_regime & top25_mask
+        l5_tight = l3_regime & top10_mask & high_conf
+        l5_sniper = l3_regime & top5_mask
         l4_ultra = (l1_fresh_cat & (bench_1h > -0.005) & (ret_5d < 0.12)) & top15_cons_mask
         hard_veto = bot5_mask | (kap_sig <= -0.8) | (kap_bedelli > 0.0)
 
@@ -867,6 +877,8 @@ def run_ablation_backtest(
         _eval_sniper("L2: L1 + Tape/Volume Confirmation", l2_tape)
         _eval_sniper("L3: L2 + Market & Exhaustion Guard", l3_regime)
         _eval_sniper("L4: Full 4-Layer Confluence (L3 + Hybrid Top 25%)", l4_full)
+        _eval_sniper("L5-Tight: L3 + Hybrid Top 10% + High Conf", l5_tight)
+        _eval_sniper("L5-Sniper: L3 + Hybrid Top 5%", l5_sniper)
         _eval_sniper("L4-Ultra: Fresh Cat + Regime + Consensus Top 15%", l4_ultra)
         _eval_sniper("Hard Veto Lane (Bottom 5% OR Bedelli/Neg KAP)", hard_veto)
 

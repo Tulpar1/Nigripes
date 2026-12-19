@@ -38,6 +38,7 @@ _TECH_FEATURE_COLS = (
     "bench_ret_15m",
     "bench_ret_1h",
     "bench_ret_1d",
+    "bench_ret_5d",
     "rel_strength_15m",
     "rel_strength_1h",
 )
@@ -311,12 +312,13 @@ def compute_technical_context(
 
     # Benchmark alignment on exact timestamp; exclude rows missing a benchmark bar.
     bench = (
-        work.loc[work["ticker"] == benchmark_ticker, ["timestamp", "ret_15m", "ret_1h", "ret_1d"]]
+        work.loc[work["ticker"] == benchmark_ticker, ["timestamp", "ret_15m", "ret_1h", "ret_1d", "ret_5d"]]
         .rename(
             columns={
                 "ret_15m": "bench_ret_15m",
                 "ret_1h": "bench_ret_1h",
                 "ret_1d": "bench_ret_1d",
+                "ret_5d": "bench_ret_5d",
             }
         )
         .drop_duplicates(subset=["timestamp"], keep="last")

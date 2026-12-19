@@ -75,6 +75,7 @@ training:
   calibration_method: "sigmoid"
   class_weight: null
   exclude_routine_kap: true
+  train_on_catalysts_only: true
   compact_tech_features: true
   drop_raw_macro_counts: true
   use_catboost_ensemble: true

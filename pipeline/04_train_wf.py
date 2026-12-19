@@ -49,6 +49,7 @@ _COMPACT_TECH_COLS = frozenset(
         "rel_strength_1h",
         "bench_ret_1h",
         "bench_ret_1d",
+        "bench_ret_5d",
         "close_pos_in_bar",
         "intraday_vwap_dev",
         "dist_from_day_high",
@@ -717,7 +718,19 @@ def train_ablation_suite(
 ) -> dict[str, WalkForwardResult]:
     """Train all 3 mandatory ablation variants ('tech_only', 'nlp_macro_only', 'full_hybrid') via Walk-Forward."""
     work = df.copy()
-    if cfg.exclude_routine_kap and "disclosureClass" in work.columns:
+    if cfg.train_on_catalysts_only:
+        cat_mask = np.zeros(len(work), dtype=bool)
+        if "llm_is_catalyst" in work.columns:
+            cat_mask |= pd.to_numeric(work["llm_is_catalyst"], errors="coerce").fillna(0.0).to_numpy() >= 0.5
+        if "llm_materiality" in work.columns:
+            cat_mask |= pd.to_numeric(work["llm_materiality"], errors="coerce").fillna(0.0).to_numpy() >= 2.0
+        if "kap_signal_score" in work.columns:
+            cat_mask |= np.abs(pd.to_numeric(work["kap_signal_score"], errors="coerce").fillna(0.0).to_numpy()) >= 0.8
+        if "sector_macro_shock_240m" in work.columns:
+            cat_mask |= np.abs(pd.to_numeric(work["sector_macro_shock_240m"], errors="coerce").fillna(0.0).to_numpy()) >= 0.6
+        if int(cat_mask.sum()) >= 200:
+            work = work.loc[cat_mask].copy()
+    elif cfg.exclude_routine_kap and "disclosureClass" in work.columns:
         is_routine = work["disclosureClass"].astype(str).isin(_ROUTINE_KAP_CLASSES)
         if "llm_is_catalyst" in work.columns and "llm_materiality" in work.columns:
             # Keep only events that Qwen2.5-7B rated as material (>=1) or a true catalyst (==1)
@@ -968,6 +981,11 @@ def train_ablation_suite(
                     "llm_priced_in": (
                         pd.to_numeric(te_slice["llm_priced_in"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
                         if "llm_priced_in" in te_slice.columns
+                        else np.zeros(len(te_idx), dtype=np.float32)
+                    ),
+                    "llm_confidence": (
+                        pd.to_numeric(te_slice["llm_confidence"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+                        if "llm_confidence" in te_slice.columns
                         else np.zeros(len(te_idx), dtype=np.float32)
                     ),
                     "sector_macro_shock_240m": (
