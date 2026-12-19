@@ -824,6 +824,10 @@ def route_and_align(
                 row_dict["kap_contract_rev_pct"] = np.float32(
                     np.max(pd.to_numeric(grp_sorted["kap_contract_rev_pct"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64))
                 )
+                if "kap_contract_value_tl" in grp_sorted.columns:
+                    row_dict["kap_contract_value_tl"] = np.float32(
+                        np.max(pd.to_numeric(grp_sorted["kap_contract_value_tl"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64))
+                    )
                 row_dict["kap_dividend_signal"] = np.float32(
                     pd.to_numeric(grp_sorted["kap_dividend_signal"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)[ext_kap_idx]
                 )
@@ -837,6 +841,13 @@ def route_and_align(
                 row_dict["kap_event_strength"] = np.float32(np.max(np.abs(kap_sig)))
             if avg_emb is not None:
                 row_dict["embedding"] = avg_emb
+            # Keep compact headline/body snippet of the strongest news item for Paradigm #3 fine-tuned Transformer
+            if "title" in grp_sorted.columns:
+                rep_idx = ext_kap_idx if "kap_signal_score" in grp_sorted.columns else extreme_idx
+                t_str = str(grp_sorted["title"].iloc[rep_idx] or "").strip()
+                b_str = str(grp_sorted["body"].iloc[rep_idx] or "").strip()[:500] if "body" in grp_sorted.columns else ""
+                row_dict["title"] = t_str
+                row_dict["body"] = b_str
             agg_rows.append(row_dict)
 
         overnight_df = pd.DataFrame(agg_rows)

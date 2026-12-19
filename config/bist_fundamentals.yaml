@@ -1,0 +1,305 @@
+# BIST100 Public Fundamentals (Market Cap TRY & Free Float Ratio via Yahoo Finance)
+fundamentals:
+  AEFES:
+    free_float_pct: 0.3295
+    market_cap_tl: 89230262272
+  AGHOL:
+    free_float_pct: 0.3135
+    market_cap_tl: 60104318976
+  AHGAZ:
+    free_float_pct: 0.0946
+    market_cap_tl: 110631223296
+  AKBNK:
+    free_float_pct: 0.5882
+    market_cap_tl: 296660008960
+  AKCNS:
+    free_float_pct: 0.0983
+    market_cap_tl: 29042520064
+  AKFYE:
+    free_float_pct: 0.2759
+    market_cap_tl: 18667147264
+  AKSA:
+    free_float_pct: 0.3381
+    market_cap_tl: 38578049024
+  AKSEN:
+    free_float_pct: 0.198
+    market_cap_tl: 77749846016
+  ALARK:
+    free_float_pct: 0.3526
+    market_cap_tl: 44651671552
+  ALBRK:
+    free_float_pct: 0.4661
+    market_cap_tl: 16549999616
+  ALTNY:
+    free_float_pct: 0.3646
+    market_cap_tl: 10939999232
+  ANHYT:
+    free_float_pct: 0.1485
+    market_cap_tl: 34851500032
+  ANSGR:
+    free_float_pct: 0.4269
+    market_cap_tl: 41600000000
+  ARCLK:
+    free_float_pct: 0.2244
+    market_cap_tl: 38685437952
+  ASELS:
+    free_float_pct: 0.2581
+    market_cap_tl: 1615379955712
+  ASTOR:
+    free_float_pct: 0.2572
+    market_cap_tl: 161775812608
+  AYGAZ:
+    free_float_pct: 0.2425
+    market_cap_tl: 52598325248
+  BANVT:
+    free_float_pct: 0.083
+    market_cap_tl: 12612972544
+  BERA:
+    free_float_pct: 0.9166
+    market_cap_tl: 6292272128
+  BIMAS:
+    free_float_pct: 0.7229
+    market_cap_tl: 462070841344
+  BINHO:
+    free_float_pct: 0.2087
+    market_cap_tl: 3702730496
+  BRSAN:
+    free_float_pct: 0.1206
+    market_cap_tl: 98460368896
+  BRYAT:
+    free_float_pct: 0.1368
+    market_cap_tl: 32603926528
+  BTCIM:
+    free_float_pct: 0.5889
+    market_cap_tl: 10044000256
+  CANTE:
+    free_float_pct: 0.7066
+    market_cap_tl: 7785698816
+  CCOLA:
+    free_float_pct: 0.0956
+    market_cap_tl: 224685735936
+  CIMSA:
+    free_float_pct: 0.3648
+    market_cap_tl: 38674677760
+  CVKMD:
+    free_float_pct: 0.2991
+    market_cap_tl: 37346402304
+  CWENE:
+    free_float_pct: 0.2801
+    market_cap_tl: 15495027712
+  DOAS:
+    free_float_pct: 0.395
+    market_cap_tl: 22858000384
+  DOHOL:
+    free_float_pct: 0.3578
+    market_cap_tl: 45536313344
+  ECILC:
+    free_float_pct: 0.2205
+    market_cap_tl: 29644351488
+  ECZYT:
+    free_float_pct: 0.1842
+    market_cap_tl: 14542499840
+  EGEEN:
+    free_float_pct: 0.3625
+    market_cap_tl: 12639375360
+  EGGUB:
+    free_float_pct: 0.4111
+    market_cap_tl: 7184999936
+  EKGYO:
+    free_float_pct: 0.456
+    market_cap_tl: 55539195904
+  ENERY:
+    free_float_pct: 0.2714
+    market_cap_tl: 134999990272
+  ENJSA:
+    free_float_pct: 0.2
+    market_cap_tl: 123776024576
+  ENKAI:
+    free_float_pct: 0.3428
+    market_cap_tl: 459052843008
+  ENTRA:
+    free_float_pct: 0.2003
+    market_cap_tl: 18748151808
+  EREGL:
+    free_float_pct: 0.5255
+    market_cap_tl: 202866212864
+  EUREN:
+    free_float_pct: 0.0243
+    market_cap_tl: 4473000448
+  FENER:
+    free_float_pct: 0.3363
+    market_cap_tl: 10812499968
+  FROTO:
+    free_float_pct: 0.1964
+    market_cap_tl: 221599678464
+  GARAN:
+    free_float_pct: 0.1403
+    market_cap_tl: 587160027136
+  GLRMK:
+    free_float_pct: 0.275
+    market_cap_tl: 37389340672
+  GLYHO:
+    free_float_pct: 0.6149
+    market_cap_tl: 26870999040
+  GRSEL:
+    free_float_pct: 0.289
+    market_cap_tl: 21950400512
+  GUBRF:
+    free_float_pct: 0.2126
+    market_cap_tl: 89845997568
+  GWIND:
+    free_float_pct: 0.3
+    market_cap_tl: 9471600640
+  HALKB:
+    free_float_pct: 0.085
+    market_cap_tl: 251323547648
+  HEKTS:
+    free_float_pct: 0.4905
+    market_cap_tl: 13424135168
+  ISCTR:
+    free_float_pct: 0.8312
+    market_cap_tl: 277249982464
+  ISDMR:
+    free_float_pct: 0.0513
+    market_cap_tl: 149350006784
+  ISMEN:
+    free_float_pct: 0.3426
+    market_cap_tl: 37889998848
+  KARSN:
+    free_float_pct: 0.342
+    market_cap_tl: 5427000320
+  KATMR:
+    free_float_pct: 0.7985
+    market_cap_tl: 2411640064
+  KCAER:
+    free_float_pct: 0.2581
+    market_cap_tl: 17503100928
+  KCHOL:
+    free_float_pct: 0.0742
+    market_cap_tl: 459089870848
+  KORDS:
+    free_float_pct: 0.6039
+    market_cap_tl: 8130892800
+  KRDMD:
+    free_float_pct: 1.0
+    market_cap_tl: 39945601024
+  LMKDC:
+    free_float_pct: 0.2681
+    market_cap_tl: 10091313152
+  MAVI:
+    free_float_pct: 0.7286
+    market_cap_tl: 20655816704
+  MGROS:
+    free_float_pct: 0.5166
+    market_cap_tl: 73908224000
+  MPARK:
+    free_float_pct: 0.2912
+    market_cap_tl: 85229821952
+  OBAMS:
+    free_float_pct: 0.0369
+    market_cap_tl: 8543295488
+  ODAS:
+    free_float_pct: 0.7356
+    market_cap_tl: 4774000128
+  OTKAR:
+    free_float_pct: 0.2781
+    market_cap_tl: 37380001792
+  OYAKC:
+    free_float_pct: 0.1995
+    market_cap_tl: 85954068480
+  PAHOL:
+    free_float_pct: 0.05
+    market_cap_tl: 12999999488
+  PETKM:
+    free_float_pct: 0.49
+    market_cap_tl: 37534466048
+  PGSUS:
+    free_float_pct: 0.4537
+    market_cap_tl: 83949993984
+  RGYAS:
+    free_float_pct: 0.2539
+    market_cap_tl: 50808500224
+  RYSAS:
+    free_float_pct: 0.2461
+    market_cap_tl: 44919996416
+  SAHOL:
+    free_float_pct: 0.655
+    market_cap_tl: 153640140800
+  SASA:
+    free_float_pct: 0.353
+    market_cap_tl: 67202469888
+  SISE:
+    free_float_pct: 0.3555
+    market_cap_tl: 92107177984
+  SNGYO:
+    free_float_pct: 0.0409
+    market_cap_tl: 8153267712
+  SOKM:
+    free_float_pct: 0.2779
+    market_cap_tl: 21263513600
+  TABGD:
+    free_float_pct: 0.8468
+    market_cap_tl: 43374473216
+  TAVHL:
+    free_float_pct: 0.4986
+    market_cap_tl: 103262691328
+  TCELL:
+    free_float_pct: 0.2155
+    market_cap_tl: 179665338368
+  TCKRC:
+    free_float_pct: 0.2076
+    market_cap_tl: 18420303872
+  THYAO:
+    free_float_pct: 0.5116
+    market_cap_tl: 463488712704
+  TKFEN:
+    free_float_pct: 0.1703
+    market_cap_tl: 67704893440
+  TOASO:
+    free_float_pct: 0.2429
+    market_cap_tl: 143999991808
+  TRALT:
+    free_float_pct: 0.2398
+    market_cap_tl: 106066796544
+  TRENJ:
+    free_float_pct: 0.2392
+    market_cap_tl: 17496557568
+  TRGYO:
+    free_float_pct: 0.2457
+    market_cap_tl: 84150001664
+  TRMET:
+    free_float_pct: 0.4152
+    market_cap_tl: 38749786112
+  TSKB:
+    free_float_pct: 0.4021
+    market_cap_tl: 24163999744
+  TTKOM:
+    free_float_pct: 0.15
+    market_cap_tl: 146929991680
+  TTRAK:
+    free_float_pct: 0.25
+    market_cap_tl: 35398660096
+  TUKAS:
+    free_float_pct: 0.6333
+    market_cap_tl: 8144999424
+  TUPRS:
+    free_float_pct: 0.4969
+    market_cap_tl: 669561520128
+  TURSG:
+    free_float_pct: 0.239
+    market_cap_tl: 51799998464
+  ULKER:
+    free_float_pct: 0.5277
+    market_cap_tl: 21233369088
+  VAKBN:
+    free_float_pct: 0.079
+    market_cap_tl: 260590419968
+  VESTL:
+    free_float_pct: 0.4723
+    market_cap_tl: 4159657728
+  YKBNK:
+    free_float_pct: 0.3883
+    market_cap_tl: 261351751680
+  ZOREN:
+    free_float_pct: 0.278
+    market_cap_tl: 5800000000

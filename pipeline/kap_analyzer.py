@@ -18,12 +18,14 @@ Designed to work identically in:
 from __future__ import annotations
 
 import math
+from pathlib import Path
 import re
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 import pandas as pd
+import yaml
 
 KAP_FEATURE_COLS = (
     "kap_is_official",
@@ -32,11 +34,19 @@ KAP_FEATURE_COLS = (
     "kap_terp_factor",
     "kap_spk_stage",
     "kap_contract_rev_pct",
+    "kap_contract_value_tl",
     "kap_dividend_signal",
     "kap_buyback_signal",
     "kap_event_polarity",
     "kap_signal_score",
     "kap_event_strength",
+)
+
+FUND_FEATURE_COLS = (
+    "fund_log_mcap",
+    "fund_free_float_pct",
+    "kap_contract_to_mcap",
+    "kap_float_adj_score",
 )
 
 # Turkish case-folding translation table
@@ -75,8 +85,95 @@ _CONTRACT_REV_PCT_RE = re.compile(
     r"|(?:%|yüzde\s*)(\d{1,3}(?:[.,]\d{1,2})?)[^.;\n]{0,40}?(?:hasılat|ciro|brüt satış)",
 )
 _FX_CONTRACT_RE = re.compile(
-    r"(\d{1,4}(?:[.,]\d{1,3})?)\s*(?:milyon|mn|milyar|bn)\s*(?:abd doları|usd|dolar|eur|euro|avro)",
+    r"(\d{1,4}(?:[.,]\d{1,3})?)\s*(milyon|mn|milyar|bn)\s*(abd doları|usd|dolar|eur|euro|avro|tl|try|türk lirası)",
 )
+
+_CURRENCY_TL_MULT = {
+    "abd doları": 35.0,
+    "usd": 35.0,
+    "dolar": 35.0,
+    "eur": 38.0,
+    "euro": 38.0,
+    "avro": 38.0,
+    "tl": 1.0,
+    "try": 1.0,
+    "türk lirası": 1.0,
+}
+
+
+def _extract_contract_value_tl(text: str) -> float:
+    """Extract largest contract amount normalized to approximate TRY."""
+    best = 0.0
+    for m in _FX_CONTRACT_RE.finditer(text):
+        num = _parse_tr_float(m.group(1))
+        scale_str = m.group(2).strip()
+        ccy_str = m.group(3).strip()
+        if num <= 0.0:
+            continue
+        scale = 1e9 if scale_str in ("milyar", "bn") else 1e6
+        fx = _CURRENCY_TL_MULT.get(ccy_str, 1.0)
+        val_tl = num * scale * fx
+        if val_tl > best and val_tl <= 5e12:
+            best = val_tl
+    return best
+
+
+def load_bist_fundamentals(yaml_path: str | Path | None = None) -> dict[str, dict[str, float]]:
+    """Load public BIST100 Market Cap (TL) and Free Float ratio from config/bist_fundamentals.yaml."""
+    if yaml_path is None:
+        yaml_path = Path(__file__).resolve().parent.parent / "config" / "bist_fundamentals.yaml"
+    p = Path(yaml_path)
+    if not p.exists():
+        return {}
+    raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    return {
+        str(k).strip().upper(): {
+            "market_cap_tl": float(v.get("market_cap_tl", 20_000_000_000.0)),
+            "free_float_pct": float(v.get("free_float_pct", 0.30)),
+        }
+        for k, v in (raw.get("fundamentals") or {}).items()
+    }
+
+
+def attach_fundamentals_features(
+    df: pd.DataFrame,
+    fundamentals: dict[str, dict[str, float]] | None = None,
+    yaml_path: str | Path | None = None,
+) -> pd.DataFrame:
+    """Attach per-ticker Market Cap, Free Float, Contract/MCap ratio, and Float-Adjusted KAP score."""
+    out = df.copy()
+    if len(out) == 0:
+        for col in FUND_FEATURE_COLS:
+            out[col] = pd.Series(dtype="float32")
+        return out
+
+    fund_map = fundamentals if fundamentals is not None else load_bist_fundamentals(yaml_path)
+    tickers = out["ticker"].astype(str).str.strip().str.upper().tolist() if "ticker" in out.columns else [""] * len(out)
+
+    mcaps = np.array(
+        [fund_map.get(t, {}).get("market_cap_tl", 20_000_000_000.0) for t in tickers],
+        dtype=np.float64,
+    )
+    ff_pct = np.array(
+        [fund_map.get(t, {}).get("free_float_pct", 0.30) for t in tickers],
+        dtype=np.float64,
+    )
+    c_val = (
+        pd.to_numeric(out["kap_contract_value_tl"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+        if "kap_contract_value_tl" in out.columns
+        else np.zeros(len(out), dtype=np.float64)
+    )
+    k_sig = (
+        pd.to_numeric(out["kap_signal_score"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+        if "kap_signal_score" in out.columns
+        else np.zeros(len(out), dtype=np.float64)
+    )
+
+    out["fund_log_mcap"] = np.log10(np.maximum(mcaps, 1e6)).astype(np.float32)
+    out["fund_free_float_pct"] = np.clip(ff_pct, 0.01, 1.0).astype(np.float32)
+    out["kap_contract_to_mcap"] = np.clip(c_val / np.maximum(mcaps, 1e6), 0.0, 2.0).astype(np.float32)
+    out["kap_float_adj_score"] = (k_sig / np.sqrt(np.clip(ff_pct, 0.05, 1.0))).astype(np.float32)
+    return out
 
 
 def _tr_lower(text: str) -> str:
@@ -150,6 +247,7 @@ class KapAnalysisResult:
     terp_factor: float
     spk_stage: float
     contract_rev_pct: float
+    contract_value_tl: float
     dividend_signal: float
     buyback_signal: float
     event_polarity: float
@@ -164,6 +262,7 @@ class KapAnalysisResult:
             "kap_terp_factor": float(self.terp_factor),
             "kap_spk_stage": float(self.spk_stage),
             "kap_contract_rev_pct": float(self.contract_rev_pct),
+            "kap_contract_value_tl": float(self.contract_value_tl),
             "kap_dividend_signal": float(self.dividend_signal),
             "kap_buyback_signal": float(self.buyback_signal),
             "kap_event_polarity": float(self.event_polarity),
@@ -192,6 +291,7 @@ def analyze_kap_disclosure(
             terp_factor=1.0,
             spk_stage=0.0,
             contract_rev_pct=0.0,
+            contract_value_tl=0.0,
             dividend_signal=0.0,
             buyback_signal=0.0,
             event_polarity=0.0,
@@ -209,6 +309,7 @@ def analyze_kap_disclosure(
     terp_factor = 1.0
     spk_stage = 0.0
     contract_rev_pct = 0.0
+    contract_value_tl = 0.0
     dividend_signal = 0.0
     buyback_signal = 0.0
     event_polarity = 0.0
@@ -291,7 +392,8 @@ def analyze_kap_disclosure(
         )
         rev_pct = _extract_first_match_float(_CONTRACT_REV_PCT_RE, full_l, max_val=500.0)
         contract_rev_pct = rev_pct / 100.0 if rev_pct > 0.0 else 0.0
-        has_fx_large = bool(_FX_CONTRACT_RE.search(full_l))
+        contract_value_tl = _extract_contract_value_tl(full_l)
+        has_fx_large = contract_value_tl >= 5e7
 
         if is_cancelled:
             event_type = "KAP_IS_IPTAL"
@@ -377,6 +479,7 @@ def analyze_kap_disclosure(
         terp_factor=float(terp_factor),
         spk_stage=float(spk_stage),
         contract_rev_pct=float(contract_rev_pct),
+        contract_value_tl=float(contract_value_tl),
         dividend_signal=float(dividend_signal),
         buyback_signal=float(buyback_signal),
         event_polarity=float(event_polarity),
@@ -422,6 +525,7 @@ def attach_kap_features(news_df: pd.DataFrame) -> pd.DataFrame:
         cols_data["kap_terp_factor"][i] = res.terp_factor
         cols_data["kap_spk_stage"][i] = res.spk_stage
         cols_data["kap_contract_rev_pct"][i] = res.contract_rev_pct
+        cols_data["kap_contract_value_tl"][i] = res.contract_value_tl
         cols_data["kap_dividend_signal"][i] = res.dividend_signal
         cols_data["kap_buyback_signal"][i] = res.buyback_signal
         cols_data["kap_event_polarity"][i] = res.event_polarity

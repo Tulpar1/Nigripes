@@ -69,6 +69,8 @@ _NLP_MACRO_PREFIXES = (
     "zs_fin_",
     "llm_",
     "kap_",
+    "fund_",
+    "ft_",
     "sector_macro_",
     "overnight_news_",
     "tr_macro_",
@@ -753,7 +755,10 @@ def train_ablation_suite(
         if target_col.endswith("_mid"):
             tech_base_cols = [c for c in tech_base_cols if c not in _SHORT_ONLY_TECH_COLS]
     if cfg.drop_raw_macro_counts:
-        nlp_macro_base_cols = [c for c in nlp_macro_base_cols if "_count_" not in c]
+        nlp_macro_base_cols = [
+            c for c in nlp_macro_base_cols
+            if "_count_" not in c and c != "kap_contract_value_tl"
+        ]
     emb_matrix = _extract_embedding_matrix(work)
 
     # Precompute López de Prado return-magnitude sample weights if enabled
