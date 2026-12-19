@@ -26,12 +26,14 @@ _TECH_FEATURE_COLS = (
     "ret_15m",
     "ret_1h",
     "ret_1d",
+    "ret_5d",
     "vol_anomaly_20",
     "atr_14",
     "atr_pct",
     "close_pos_in_bar",
     "intraday_vwap_dev",
     "dist_from_day_high",
+    "dist_from_5d_high",
     "prev_close",
     "bench_ret_15m",
     "bench_ret_1h",
@@ -234,15 +236,20 @@ def compute_technical_context(
     for col in ("open", "high", "low", "close", "volume"):
         work[col] = pd.to_numeric(work[col], errors="coerce").astype(np.float64)
 
-    # Per-ticker previous trading day's final close.
-    daily_close = (
-        work.groupby(["ticker", "_local_date"], sort=True)["close"]
-        .last()
+    # Per-ticker previous trading day's final close and strictly backward 5-day context.
+    daily_stats = (
+        work.groupby(["ticker", "_local_date"], sort=True)
+        .agg(close=("close", "last"), day_high=("high", "max"))
         .reset_index()
     )
-    daily_close["prev_close"] = daily_close.groupby("ticker", sort=False)["close"].shift(1)
+    d_grp = daily_stats.groupby("ticker", sort=False)
+    daily_stats["prev_close"] = d_grp["close"].shift(1)
+    daily_stats["prev_close_5d"] = d_grp["close"].shift(5)
+    daily_stats["prev_5d_high"] = d_grp["day_high"].transform(
+        lambda s: s.shift(1).rolling(5, min_periods=1).max()
+    )
     work = work.merge(
-        daily_close[["ticker", "_local_date", "prev_close"]],
+        daily_stats[["ticker", "_local_date", "prev_close", "prev_close_5d", "prev_5d_high"]],
         on=["ticker", "_local_date"],
         how="left",
     )
@@ -254,6 +261,11 @@ def compute_technical_context(
     work["ret_1d"] = np.where(
         work["prev_close"].notna() & (work["prev_close"] > 0.0),
         (work["close"] - work["prev_close"]) / work["prev_close"],
+        np.nan,
+    )
+    work["ret_5d"] = np.where(
+        work["prev_close_5d"].notna() & (work["prev_close_5d"] > 0.0),
+        (work["close"] - work["prev_close_5d"]) / work["prev_close_5d"],
         np.nan,
     )
 
@@ -274,6 +286,12 @@ def compute_technical_context(
     work["intraday_vwap_dev"] = np.where(vwap > 0.0, (work["close"] - vwap) / vwap, 0.0)
     day_high = day_grp["high"].cummax()
     work["dist_from_day_high"] = np.where(day_high > 0.0, (work["close"] - day_high) / day_high, 0.0)
+    high_5d = np.fmax(day_high.to_numpy(dtype=np.float64), work["prev_5d_high"].to_numpy(dtype=np.float64))
+    work["dist_from_5d_high"] = np.where(
+        np.isfinite(high_5d) & (high_5d > 0.0),
+        (work["close"].to_numpy(dtype=np.float64) - high_5d) / high_5d,
+        0.0,
+    )
 
     vol_mean = grp["volume"].transform(
         lambda s: s.rolling(int(cfg.vol_anomaly_window), min_periods=1).mean()

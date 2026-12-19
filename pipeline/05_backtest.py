@@ -52,7 +52,65 @@ class AblationReport:
     catalyst_breakdown: dict[str, dict[str, Any]] = field(default_factory=dict)
     llm_catalyst_breakdown: dict[str, dict[str, Any]] = field(default_factory=dict)
     kap_module_breakdown: list[dict[str, Any]] = field(default_factory=list)
+    sniper_confluence: list[dict[str, Any]] = field(default_factory=list)
     feature_importances: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+
+
+def _compute_mfe_hit_flags(
+    oof_df: pd.DataFrame,
+    ticker_bars: dict[str, dict[str, Any]],
+    horizon_bars: int,
+    eod_cap_time: str = "17:55",
+    tz_name: str = "Europe/Istanbul",
+    target_pct: float = 0.010,
+    max_adverse_pct: float = 0.025,
+) -> np.ndarray:
+    """Return float32 binary array (1.0 if stock hits +target_pct MFE before -max_adverse_pct MAE)."""
+    n = len(oof_df)
+    hits = np.zeros(n, dtype=np.float32)
+    if n == 0:
+        return hits
+
+    eod_cap_sec = _parse_hhmm_seconds(eod_cap_time)
+    entry_ts_series = _ensure_utc_ns(oof_df["entry_ts"])
+    tickers = oof_df["ticker"].astype(str).tolist()
+    entry_prices = pd.to_numeric(oof_df["entry_price"], errors="coerce").to_numpy(dtype=np.float64)
+
+    for i in range(n):
+        ep = float(entry_prices[i])
+        if not np.isfinite(ep) or ep <= 0.0:
+            continue
+        bars = ticker_bars.get(tickers[i])
+        if bars is None:
+            continue
+        ts_val = pd.Timestamp(entry_ts_series.iloc[i])
+        ts_ns_val = int(ts_val.as_unit("ns").value)
+        ts_arr = bars["ts_ns"]
+        pos = int(np.searchsorted(ts_arr, ts_ns_val, side="left"))
+        if pos >= len(ts_arr):
+            continue
+        entry_date = ts_val.tz_convert(tz_name).date()
+        local_dates = bars["local_dates"]
+        local_sec = bars["local_sec"]
+        if local_dates[pos] != entry_date or local_sec[pos] > eod_cap_sec:
+            continue
+
+        tp_px = ep * (1.0 + float(target_pct))
+        sl_px = ep * (1.0 - float(max_adverse_pct))
+        highs = bars["high"]
+        lows = bars["low"]
+        end_pos = min(len(ts_arr), pos + max(1, int(horizon_bars)))
+        for j in range(pos, end_pos):
+            if local_dates[j] != entry_date or local_sec[j] > eod_cap_sec:
+                break
+            hit_sl = float(lows[j]) <= sl_px
+            hit_tp = float(highs[j]) >= tp_px
+            if hit_sl:
+                break
+            if hit_tp:
+                hits[i] = 1.0
+                break
+    return hits
 
 
 def _ensure_utc_ns(series: pd.Series) -> pd.Series:
@@ -569,17 +627,28 @@ def run_ablation_backtest(
                 )
         rank_by_variant[variant] = rank_rows
 
-        # Precision-First Signal Feed Evaluation (Target Hit Precision y_true==1 + Lift vs Base Rate)
+        # Precision-First Signal Feed Evaluation (Target Hit Precision y_true==1 + Bot +1% Hit)
         pfeed_rows: list[dict[str, Any]] = []
         if len(wf_res.oof_df) > 0 and "y_true" in wf_res.oof_df.columns:
-            oof_v = wf_res.oof_df
+            oof_v = wf_res.oof_df.copy()
+            oof_v["_hit_1pct"] = _compute_mfe_hit_flags(
+                oof_v,
+                ticker_bars=shared_ticker_bars,
+                horizon_bars=horizon_bars,
+                eod_cap_time=eod_cap_time,
+                tz_name=tz_name,
+                target_pct=0.010,
+                max_adverse_pct=0.025,
+            )
             base_rate = float(np.mean(oof_v["y_true"].to_numpy() == 1))
+            base_1pct = float(np.mean(oof_v["_hit_1pct"].to_numpy() > 0.5))
 
             def _eval_bucket(bucket_name: str, sub_df: pd.DataFrame) -> None:
                 n_ev = int(len(sub_df))
                 if n_ev == 0:
                     return
                 hit_prec = float(np.mean(sub_df["y_true"].to_numpy() == 1))
+                hit_1p = float(np.mean(sub_df["_hit_1pct"].to_numpy() > 0.5))
                 lift_pp = (hit_prec - base_rate) * 100.0
                 pfeed_rows.append(
                     {
@@ -588,6 +657,8 @@ def run_ablation_backtest(
                         "base_rate": base_rate,
                         "target_precision": hit_prec,
                         "lift_pp": lift_pp,
+                        "hit_1pct": hit_1p,
+                        "base_1pct": base_1pct,
                         "mean_p_up": float(sub_df["p_up"].mean()),
                     }
                 )
@@ -691,6 +762,113 @@ def run_ablation_backtest(
         p75 = float(np.quantile(full_oof["p_up"].to_numpy(), 0.75)) if len(full_oof) > 0 else 0.5
         _eval_kap_slice("KAP Bullish + Hybrid Top 25%", (k_sig >= 0.8) & (full_oof["p_up"].to_numpy() >= p75))
 
+    # 4-Layer Sniper Confluence Evaluation (Multi-Layer High-Precision Bot Feed)
+    sniper_rows: list[dict[str, Any]] = []
+    if len(full_oof) > 0 and "y_true" in full_oof.columns:
+        sf = full_oof.copy()
+        sf["_hit_1pct"] = _compute_mfe_hit_flags(
+            sf,
+            ticker_bars=shared_ticker_bars,
+            horizon_bars=horizon_bars,
+            eod_cap_time=eod_cap_time,
+            tz_name=tz_name,
+            target_pct=0.010,
+            max_adverse_pct=0.025,
+        )
+        base_15 = float(np.mean(sf["y_true"].to_numpy() == 1))
+        base_10 = float(np.mean(sf["_hit_1pct"].to_numpy() > 0.5))
+        zero_tau_cfg = cfg.model_copy(update={"min_confidence_tau": 0.0})
+
+        def _col(name: str, default: float = 0.0) -> np.ndarray:
+            if name in sf.columns:
+                return pd.to_numeric(sf[name], errors="coerce").fillna(default).to_numpy(dtype=np.float64)
+            return np.full(len(sf), default, dtype=np.float64)
+
+        llm_cat = _col("llm_is_catalyst", 0.0)
+        llm_dir = _col("llm_direction", 0.0)
+        llm_pr = _col("llm_priced_in", 0.0)
+        kap_sig = _col("kap_signal_score", 0.0)
+        kap_bedelli = _col("kap_bedelli_pct", 0.0)
+        bench_1h = _col("bench_ret_1h", 0.0)
+        ret_5d = _col("ret_5d", 0.0)
+        p_up_arr = _col("p_up", 0.0)
+        p_std_arr = _col("p_up_std", 0.0)
+
+        # Auto-detect intraday vs overnight tape columns
+        has_intraday_bar = "news_bar_ret" in sf.columns and bool(sf["news_bar_ret"].notna().any())
+        if has_intraday_bar:
+            nb_ret = _col("news_bar_ret", 0.0)
+            nb_vol = _col("news_bar_vol_ratio", 0.0)
+            nb_cpos = _col("news_bar_close_pos", 0.5)
+            tape_ok = (nb_ret > 0.0) & (nb_vol >= 1.2) & (nb_cpos >= 0.5)
+        else:
+            f5_ret = _col("first_5m_ret", 0.0)
+            gap = _col("opening_gap_ratio", 0.0)
+            tape_ok = (f5_ret > 0.0) & (gap < 0.035)
+
+        no_bedelli = (kap_bedelli <= 0.0) & (kap_sig > -0.8)
+        l1_fresh_cat = (((llm_cat >= 0.5) & (llm_dir >= 1.0) & (llm_pr < 0.5)) | (kap_sig >= 1.2)) & no_bedelli
+        l2_tape = l1_fresh_cat & tape_ok
+        l3_regime = l2_tape & (bench_1h > -0.005) & (ret_5d < 0.12)
+
+        # Per-fold top-Q% masks for ML consensus (strictly causal per fold)
+        top25_mask = np.zeros(len(sf), dtype=bool)
+        top15_cons_mask = np.zeros(len(sf), dtype=bool)
+        bot5_mask = np.zeros(len(sf), dtype=bool)
+        for _fid, grp in sf.groupby("fold_id", sort=True):
+            idx = grp.index.to_numpy()
+            q75 = float(grp["p_up"].quantile(0.75))
+            q85 = float(grp["p_up"].quantile(0.85))
+            q05 = float(grp["p_up"].quantile(0.05))
+            med_std = float(grp["p_up_std"].median()) if "p_up_std" in grp.columns else 1.0
+            top25_mask[idx] = grp["p_up"].to_numpy() >= q75
+            top15_cons_mask[idx] = (grp["p_up"].to_numpy() >= q85) & (
+                grp["p_up_std"].to_numpy() <= med_std if "p_up_std" in grp.columns else True
+            )
+            bot5_mask[idx] = grp["p_up"].to_numpy() <= q05
+
+        l4_full = l3_regime & top25_mask
+        l4_ultra = (l1_fresh_cat & (bench_1h > -0.005) & (ret_5d < 0.12)) & top15_cons_mask
+        hard_veto = bot5_mask | (kap_sig <= -0.8) | (kap_bedelli > 0.0)
+
+        def _eval_sniper(label: str, mask: np.ndarray) -> None:
+            sub = sf.loc[mask]
+            n_ev = int(len(sub))
+            if n_ev == 0:
+                return
+            hit15 = float(np.mean(sub["y_true"].to_numpy() == 1))
+            hit10 = float(np.mean(sub["_hit_1pct"].to_numpy() > 0.5))
+            sm, _ = simulate_head_backtest(
+                oof_df=sub,
+                ohlcv_df=ohlcv_df,
+                horizon_bars=horizon_bars,
+                cfg=zero_tau_cfg,
+                eod_cap_time=eod_cap_time,
+                ticker_bars=shared_ticker_bars,
+            )
+            sniper_rows.append(
+                {
+                    "layer": label,
+                    "n_events": n_ev,
+                    "base_15": base_15,
+                    "hit_15": hit15,
+                    "lift_15_pp": (hit15 - base_15) * 100.0,
+                    "base_10": base_10,
+                    "hit_10": hit10,
+                    "lift_10_pp": (hit10 - base_10) * 100.0,
+                    "n_trades": sm.n_trades,
+                    "profit_factor": sm.profit_factor,
+                    "total_return": sm.total_return,
+                }
+            )
+
+        _eval_sniper("L1: Fresh Catalyst (LLM/KAP, No Bedelli)", l1_fresh_cat)
+        _eval_sniper("L2: L1 + Tape/Volume Confirmation", l2_tape)
+        _eval_sniper("L3: L2 + Market & Exhaustion Guard", l3_regime)
+        _eval_sniper("L4: Full 4-Layer Confluence (L3 + Hybrid Top 25%)", l4_full)
+        _eval_sniper("L4-Ultra: Fresh Cat + Regime + Consensus Top 15%", l4_ultra)
+        _eval_sniper("Hard Veto Lane (Bottom 5% OR Bedelli/Neg KAP)", hard_veto)
+
     return AblationReport(
         results=metrics_by_variant,
         gate_passed=bool(cond1 and cond2 and cond3),
@@ -701,6 +879,7 @@ def run_ablation_backtest(
         catalyst_breakdown=catalyst_by_variant,
         llm_catalyst_breakdown=llm_catalyst_by_variant,
         kap_module_breakdown=kap_module_rows,
+        sniper_confluence=sniper_rows,
         feature_importances=importances_by_variant,
     )
 
@@ -761,16 +940,17 @@ def format_ablation_markdown(report: AblationReport) -> str:
 
     if report.precision_feed and any(report.precision_feed.values()):
         lines.append("")
-        lines.append("## Precision-First Signal Feed Evaluation (Bot `+10` / `-10` Puan Quality)")
+        lines.append("## Precision-First Signal Feed Evaluation (`+1.5%` Target & `+1.0%` Bot Reaction)")
         lines.append("")
-        lines.append("| Variant | Bucket | Events | Base Rate | Target Hit Precision (`y=1`) | Lift vs Base | Avg `p_up` |")
-        lines.append("| --- | --- | ---: | ---: | ---: | ---: | ---: |")
+        lines.append("| Variant | Bucket | Events | Base (+1.5%) | Hit (+1.5%) | Lift | Bot Hit (+1.0%) | Avg `p_up` |")
+        lines.append("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
         for variant in ("tech_only", "nlp_macro_only", "full_hybrid"):
             for row in report.precision_feed.get(variant, []):
+                h10 = row.get("hit_1pct", 0.0)
                 lines.append(
                     f"| `{variant}` | {row['bucket']} | {row['n_events']} | "
                     f"{row['base_rate']:.2%} | **{row['target_precision']:.2%}** | "
-                    f"{row['lift_pp']:+.2f} pp | {row['mean_p_up']:.3f} |"
+                    f"{row['lift_pp']:+.2f} pp | **{h10:.2%}** | {row['mean_p_up']:.3f} |"
                 )
 
     if report.rank_decile_sweep and any(report.rank_decile_sweep.values()):
@@ -834,6 +1014,21 @@ def format_ablation_markdown(report: AblationReport) -> str:
             lines.append(
                 f"| {row['slice']} | {row['n_events']} | {row['base_rate']:.2%} | "
                 f"**{row['target_precision']:.2%}** | {row['lift_pp']:+.2f} pp | "
+                f"{row['n_trades']} | {pf_str} | {row['total_return']:.2%} |"
+            )
+
+    if report.sniper_confluence:
+        lines.append("")
+        lines.append("## 4-Layer Sniper Confluence Evaluation (Multi-Layer Bot Feed)")
+        lines.append("")
+        lines.append("| Sniper Layer | Events | Hit (+1.5%) | Lift (+1.5%) | Bot Hit (+1.0%) | Lift (+1.0%) | Trades | PF | Total Return |")
+        lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+        for row in report.sniper_confluence:
+            pf_val = float(row["profit_factor"])
+            pf_str = "inf" if math.isinf(pf_val) else f"{pf_val:.3f}"
+            lines.append(
+                f"| {row['layer']} | {row['n_events']} | **{row['hit_15']:.2%}** | {row['lift_15_pp']:+.2f} pp | "
+                f"**{row['hit_10']:.2%}** | {row['lift_10_pp']:+.2f} pp | "
                 f"{row['n_trades']} | {pf_str} | {row['total_return']:.2%} |"
             )
 

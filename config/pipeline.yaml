@@ -68,7 +68,7 @@ training:
   lgbm_learning_rate: 0.03
   lgbm_max_depth: 3
   lgbm_num_leaves: 7
-  lgbm_min_child_samples: 30
+  lgbm_min_child_samples: 15
   lgbm_colsample_bytree: 0.6
   lgbm_reg_alpha: 1.0
   lgbm_reg_lambda: 5.0

@@ -36,6 +36,7 @@ _TECH_EXACT = {
     "close_pos_in_bar",
     "intraday_vwap_dev",
     "dist_from_day_high",
+    "dist_from_5d_high",
     "minutes_since_open",
 }
 _COMPACT_TECH_COLS = frozenset(
@@ -43,6 +44,7 @@ _COMPACT_TECH_COLS = frozenset(
         "ret_5m",
         "ret_15m",
         "ret_1h",
+        "ret_5d",
         "vol_anomaly_20",
         "rel_strength_1h",
         "bench_ret_1h",
@@ -50,6 +52,7 @@ _COMPACT_TECH_COLS = frozenset(
         "close_pos_in_bar",
         "intraday_vwap_dev",
         "dist_from_day_high",
+        "dist_from_5d_high",
         "minutes_since_open",
         "news_bar_ret",
         "news_bar_close_pos",
@@ -864,6 +867,10 @@ def train_ablation_suite(
                     if "news_bar_ret" in tech_base_cols and "news_bar_ret" in slice_df.columns:
                         nb_ret = pd.to_numeric(slice_df["news_bar_ret"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
                         target_dict["syn_llm_dir_x_newsbar"] = (l_dir * nb_ret).astype(np.float32)
+                    if "llm_materiality" in slice_df.columns and "llm_priced_in" in slice_df.columns:
+                        l_mat = pd.to_numeric(slice_df["llm_materiality"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+                        l_pr = pd.to_numeric(slice_df["llm_priced_in"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+                        target_dict["syn_fresh_catalyst"] = (l_dir * l_mat * (l_pr < 0.5).astype(np.float32)).astype(np.float32)
                     if "kap_signal_score" in slice_df.columns:
                         k_sig = pd.to_numeric(slice_df["kap_signal_score"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
                         vol_col = (
@@ -946,6 +953,66 @@ def train_ablation_suite(
                     "kap_signal_score": (
                         pd.to_numeric(te_slice["kap_signal_score"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
                         if "kap_signal_score" in te_slice.columns
+                        else np.zeros(len(te_idx), dtype=np.float32)
+                    ),
+                    "kap_bedelli_pct": (
+                        pd.to_numeric(te_slice["kap_bedelli_pct"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+                        if "kap_bedelli_pct" in te_slice.columns
+                        else np.zeros(len(te_idx), dtype=np.float32)
+                    ),
+                    "llm_direction": (
+                        pd.to_numeric(te_slice["llm_direction"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+                        if "llm_direction" in te_slice.columns
+                        else np.zeros(len(te_idx), dtype=np.float32)
+                    ),
+                    "llm_priced_in": (
+                        pd.to_numeric(te_slice["llm_priced_in"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+                        if "llm_priced_in" in te_slice.columns
+                        else np.zeros(len(te_idx), dtype=np.float32)
+                    ),
+                    "sector_macro_shock_240m": (
+                        pd.to_numeric(te_slice["sector_macro_shock_240m"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+                        if "sector_macro_shock_240m" in te_slice.columns
+                        else np.zeros(len(te_idx), dtype=np.float32)
+                    ),
+                    "news_bar_ret": (
+                        pd.to_numeric(te_slice["news_bar_ret"], errors="coerce").fillna(np.nan).to_numpy(dtype=np.float32)
+                        if "news_bar_ret" in te_slice.columns
+                        else np.full(len(te_idx), np.nan, dtype=np.float32)
+                    ),
+                    "news_bar_vol_ratio": (
+                        pd.to_numeric(te_slice["news_bar_vol_ratio"], errors="coerce").fillna(np.nan).to_numpy(dtype=np.float32)
+                        if "news_bar_vol_ratio" in te_slice.columns
+                        else np.full(len(te_idx), np.nan, dtype=np.float32)
+                    ),
+                    "news_bar_close_pos": (
+                        pd.to_numeric(te_slice["news_bar_close_pos"], errors="coerce").fillna(np.nan).to_numpy(dtype=np.float32)
+                        if "news_bar_close_pos" in te_slice.columns
+                        else np.full(len(te_idx), np.nan, dtype=np.float32)
+                    ),
+                    "opening_gap_ratio": (
+                        pd.to_numeric(te_slice["opening_gap_ratio"], errors="coerce").fillna(np.nan).to_numpy(dtype=np.float32)
+                        if "opening_gap_ratio" in te_slice.columns
+                        else np.full(len(te_idx), np.nan, dtype=np.float32)
+                    ),
+                    "first_5m_ret": (
+                        pd.to_numeric(te_slice["first_5m_ret"], errors="coerce").fillna(np.nan).to_numpy(dtype=np.float32)
+                        if "first_5m_ret" in te_slice.columns
+                        else np.full(len(te_idx), np.nan, dtype=np.float32)
+                    ),
+                    "first_5m_vol_ratio": (
+                        pd.to_numeric(te_slice["first_5m_vol_ratio"], errors="coerce").fillna(np.nan).to_numpy(dtype=np.float32)
+                        if "first_5m_vol_ratio" in te_slice.columns
+                        else np.full(len(te_idx), np.nan, dtype=np.float32)
+                    ),
+                    "bench_ret_1h": (
+                        pd.to_numeric(te_slice["bench_ret_1h"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+                        if "bench_ret_1h" in te_slice.columns
+                        else np.zeros(len(te_idx), dtype=np.float32)
+                    ),
+                    "ret_5d": (
+                        pd.to_numeric(te_slice["ret_5d"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+                        if "ret_5d" in te_slice.columns
                         else np.zeros(len(te_idx), dtype=np.float32)
                     ),
                     "p_down": test_probs[:, 0].astype(np.float32),
