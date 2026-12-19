@@ -82,6 +82,7 @@ class TrainingConfig(BaseModel):
     class_weight: Optional[str] = None
     exclude_routine_kap: bool = False
     train_on_catalysts_only: bool = False
+    catalyst_only_channels: list[str] = Field(default_factory=list)
     compact_tech_features: bool = False
     drop_raw_macro_counts: bool = False
     use_catboost_ensemble: bool = False
