@@ -55,6 +55,7 @@ class AblationReport:
     sniper_confluence: list[dict[str, Any]] = field(default_factory=list)
     super_consensus: list[dict[str, Any]] = field(default_factory=list)
     stress_tests: list[dict[str, Any]] = field(default_factory=list)
+    sc5_validation: dict[str, Any] = field(default_factory=dict)
     feature_importances: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
 
@@ -1093,6 +1094,81 @@ def run_ablation_backtest(
         _run_stress("SC-1: Dual Top 15% (Broad Core)", dual_15 & no_bed)
         _run_stress("Hard Veto Lane (Shield Verification)", (~no_bed) | (sc["p_up"].to_numpy() <= float(np.quantile(sc["p_up"].to_numpy(), 0.05))))
 
+    # Final Gate: SC-5 Fold-by-Fold Distribution + Green-XU100 Controlled Baseline Alpha
+    sc5_val: dict[str, Any] = {}
+    if len(full_oof) > 0 and len(tech_oof) > 0 and "y_true" in full_oof.columns and len(sc) > 0:
+        sc5_mask = dual_05 & no_bed & green_xu
+        green_base_sub = sc.loc[green_xu].copy()
+        sc5_sub = sc.loc[sc5_mask].copy()
+        if len(green_base_sub) > 0 and len(sc5_sub) > 0:
+            zero_tau_v = cfg.model_copy(update={"min_confidence_tau": 0.0})
+            gb_m, gb_tr = simulate_head_backtest(
+                oof_df=green_base_sub.assign(p_up=1.0, p_down=0.0),
+                ohlcv_df=ohlcv_df,
+                horizon_bars=horizon_bars,
+                cfg=zero_tau_v,
+                eod_cap_time=eod_cap_time,
+                ticker_bars=shared_ticker_bars,
+            )
+            sc5_m, sc5_tr = simulate_head_backtest(
+                oof_df=sc5_sub.assign(p_up=1.0, p_down=0.0),
+                ohlcv_df=ohlcv_df,
+                horizon_bars=horizon_bars,
+                cfg=zero_tau_v,
+                eod_cap_time=eod_cap_time,
+                ticker_bars=shared_ticker_bars,
+            )
+            gb_rets = gb_tr.loc[gb_tr["status"] == "filled", "net_return"].dropna().to_numpy(dtype=np.float64)
+            sc5_rets = sc5_tr.loc[sc5_tr["status"] == "filled", "net_return"].dropna().to_numpy(dtype=np.float64)
+
+            fold_breakdown: list[dict[str, Any]] = []
+            for fid, grp in sc5_sub.groupby("fold_id", sort=True):
+                fm, ftr = simulate_head_backtest(
+                    oof_df=grp.assign(p_up=1.0, p_down=0.0),
+                    ohlcv_df=ohlcv_df,
+                    horizon_bars=horizon_bars,
+                    cfg=zero_tau_v,
+                    eod_cap_time=eod_cap_time,
+                    ticker_bars=shared_ticker_bars,
+                )
+                fold_breakdown.append(
+                    {
+                        "fold_id": int(fid),
+                        "n_events": int(len(grp)),
+                        "n_trades": int(fm.n_trades),
+                        "hit_y": float(np.mean(grp["y_true"].to_numpy() == 1)),
+                        "hit_10": float(np.mean(grp["_hit_1pct"].to_numpy() > 0.5)),
+                        "profit_factor": float(fm.profit_factor),
+                        "total_return": float(fm.total_return),
+                    }
+                )
+
+            active_folds = [f for f in fold_breakdown if f["n_trades"] > 0]
+            pos_folds = sum(1 for f in active_folds if f["profit_factor"] > 1.0)
+            sc5_val = {
+                "green_base": {
+                    "n_events": int(len(green_base_sub)),
+                    "n_trades": int(gb_m.n_trades),
+                    "hit_y": float(np.mean(green_base_sub["y_true"].to_numpy() == 1)),
+                    "hit_10": float(np.mean(green_base_sub["_hit_1pct"].to_numpy() > 0.5)),
+                    "profit_factor": float(gb_m.profit_factor),
+                    "total_return": float(gb_m.total_return),
+                    "avg_net_bps": float(np.mean(gb_rets) * 10000.0) if len(gb_rets) > 0 else 0.0,
+                },
+                "sc5": {
+                    "n_events": int(len(sc5_sub)),
+                    "n_trades": int(sc5_m.n_trades),
+                    "hit_y": float(np.mean(sc5_sub["y_true"].to_numpy() == 1)),
+                    "hit_10": float(np.mean(sc5_sub["_hit_1pct"].to_numpy() > 0.5)),
+                    "profit_factor": float(sc5_m.profit_factor),
+                    "total_return": float(sc5_m.total_return),
+                    "avg_net_bps": float(np.mean(sc5_rets) * 10000.0) if len(sc5_rets) > 0 else 0.0,
+                },
+                "profitable_folds": int(pos_folds),
+                "active_folds": int(len(active_folds)),
+                "folds": fold_breakdown,
+            }
+
     return AblationReport(
         results=metrics_by_variant,
         gate_passed=bool(cond1 and cond2 and cond3),
@@ -1106,6 +1182,7 @@ def run_ablation_backtest(
         sniper_confluence=sniper_rows,
         super_consensus=super_rows,
         stress_tests=stress_rows,
+        sc5_validation=sc5_val,
         feature_importances=importances_by_variant,
     )
 
@@ -1291,6 +1368,38 @@ def format_ablation_markdown(report: AblationReport) -> str:
                 f"{_fmt(row['heavy_cost_pf'], row['heavy_cost_ret'])} | "
                 f"{_fmt(row['latency_5m_pf'], row['latency_5m_ret'])} |"
             )
+
+    if report.sc5_validation and "sc5" in report.sc5_validation:
+        v = report.sc5_validation
+        gb = v["green_base"]
+        s5 = v["sc5"]
+        lines.append("")
+        lines.append("## Final Pre-Production Gate — `SC-5` Fold Stability & Green-XU100 Controlled Baseline")
+        lines.append("")
+        lines.append(
+            f"**Profitable Folds (`PF > 1.0`):** `{v['profitable_folds']} / {v['active_folds']}` | "
+            f"**Controlled Alpha vs Green XU100:** `{(s5['hit_10'] - gb['hit_10']) * 100.0:+.2f} pp` (+1.0% Hit), "
+            f"`{(s5['avg_net_bps'] - gb['avg_net_bps']):+.1f} bps/trade`"
+        )
+        lines.append("")
+        lines.append("| Cohort (Same Green XU100 Regime) | Events | Trades | Target Hit (`y=1`) | Bot Hit (+1.0%) | PF | Avg Net (bps) | Total Return |")
+        lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+        for lbl, rec in (("Green XU100 All News (Controlled Base)", gb), ("SC-5 (Dual Top 5% + Green XU100)", s5)):
+            pfs = "inf" if math.isinf(float(rec["profit_factor"])) else f"{float(rec['profit_factor']):.3f}"
+            lines.append(
+                f"| {lbl} | {rec['n_events']} | {rec['n_trades']} | **{rec['hit_y']:.2%}** | "
+                f"**{rec['hit_10']:.2%}** | **{pfs}** | {rec['avg_net_bps']:+.1f} bps | {rec['total_return']:+.2%} |"
+            )
+        if v.get("folds"):
+            lines.append("")
+            lines.append("| Fold | Events | Trades | Target Hit (`y=1`) | Bot Hit (+1.0%) | PF | Total Return |")
+            lines.append("| ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+            for fr in v["folds"]:
+                pfs = "inf" if math.isinf(float(fr["profit_factor"])) else f"{float(fr['profit_factor']):.3f}"
+                lines.append(
+                    f"| Fold {fr['fold_id']} | {fr['n_events']} | {fr['n_trades']} | "
+                    f"{fr['hit_y']:.2%} | {fr['hit_10']:.2%} | **{pfs}** | {fr['total_return']:+.2%} |"
+                )
 
     if report.feature_importances and any(report.feature_importances.values()):
         lines.append("")
