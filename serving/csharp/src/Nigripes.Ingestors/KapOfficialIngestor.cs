@@ -1,16 +1,17 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Nigripes.Core.Contracts;
 
 namespace Nigripes.Ingestors;
 
 /// <summary>
-/// Polls the official KAP public disclosure JSON API (kap.org.tr) with clean headers,
-/// Istanbul->UTC timestamp conversion, and graceful backoff on 429/timeout.
+/// Polls the official KAP public disclosure JSON API (kap.org.tr/tr/api/disclosure/members/byCriteria)
+/// with clean headers, Istanbul->UTC timestamp conversion, and graceful backoff on 429/timeout.
 /// </summary>
 public sealed class KapOfficialIngestor : INewsSource
 {
-    private const string DefaultEndpoint = "https://www.kap.org.tr/tr/api/disclosures";
+    private const string DefaultEndpoint = "https://www.kap.org.tr/tr/api/disclosure/members/byCriteria";
     private readonly HttpClient _http;
     private readonly string _endpoint;
     private readonly TimeZoneInfo _istanbulTz;
@@ -34,9 +35,24 @@ public sealed class KapOfficialIngestor : INewsSource
     {
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, _endpoint);
-            req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (compatible; NigripesBot/1.0)");
+            var localNow = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, _istanbulTz);
+            string fromDate = localNow.AddDays(-1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            string toDate = localNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            string payload = JsonSerializer.Serialize(new
+            {
+                fromDate,
+                toDate,
+                mkkMemberOidList = Array.Empty<string>(),
+                subjectList = Array.Empty<string>(),
+            });
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, _endpoint)
+            {
+                Content = new StringContent(payload, Encoding.UTF8, "application/json"),
+            };
+            req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
             req.Headers.TryAddWithoutValidation("Accept", "application/json");
+            req.Headers.TryAddWithoutValidation("Referer", "https://www.kap.org.tr/tr/bildirim-sorgu");
 
             using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
