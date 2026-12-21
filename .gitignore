@@ -19,3 +19,16 @@ reports/
 .DS_Store
 Thumbs.db
 
+# .NET build outputs & binary serving artifacts
+**/bin/
+**/obj/
+*.user
+*.suo
+*.onnx
+*.onnx.data
+*.sqlite
+*.sqlite-*
+*.db
+serving/models/
+
+

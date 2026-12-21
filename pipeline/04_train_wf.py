@@ -1106,14 +1106,113 @@ def export_csharp_bundle(
     neg_proto_vec: list[float] | np.ndarray | None = None,
     embed_model: str = "BAAI/bge-m3",
     export_onnx: bool = False,
+    thresholds: dict[str, float] | None = None,
 ) -> dict[str, Path]:
-    """Export C#-ready model_bundle.json (pure math weights) and optional raw LightGBM ONNX (zipmap=False)."""
+    """Export C#-ready model_bundle.json (pure math weights) and optional ensemble ONNX models (zipmap=False)."""
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     feature_names = list(bundle.get("feature_names", []))
     pca_model = bundle.get("pca")
     text_stacker = bundle.get("text_stacker")
+
+    exported: dict[str, Path] = {}
+    onnx_models: list[str] = []
+    has_neural_mlp = bool(
+        text_stacker is not None and getattr(text_stacker, "_mlp", None) is not None
+    )
+
+    if export_onnx:
+        raw_model = bundle.get("model")
+        members: list[Any]
+        if isinstance(raw_model, _BlendClassifier):
+            members = list(raw_model.models)
+        elif raw_model is not None:
+            members = [raw_model]
+        else:
+            members = []
+
+        if not members:
+            raise ValueError("ONNX export requires a fitted model or _BlendClassifier in bundle['model']")
+
+        for idx, member in enumerate(members):
+            cls_name = type(member).__name__
+            if isinstance(member, lgb.LGBMClassifier):
+                from onnxmltools.convert import convert_lightgbm
+                from onnxmltools.convert.common.data_types import FloatTensorType
+
+                initial_type = [("input", FloatTensorType([None, len(feature_names)]))]
+                onnx_model = convert_lightgbm(
+                    member,
+                    initial_types=initial_type,
+                    options={id(member): {"zipmap": False}},
+                )
+                file_name = "lgbm_model.onnx" if idx == 0 else f"lgbm_model_{idx}.onnx"
+                onnx_path = out_dir / file_name
+                onnx_path.write_bytes(onnx_model.SerializeToString())
+                onnx_models.append(file_name)
+                exported[f"lgbm_onnx_{idx}"] = onnx_path
+            elif "CatBoostClassifier" in cls_name:
+                try:
+                    file_name = "catboost_model.onnx"
+                    cb_path = out_dir / file_name
+                    member.save_model(str(cb_path), format="onnx")
+                    onnx_models.append(file_name)
+                    exported[f"catboost_onnx_{idx}"] = cb_path
+                except Exception as exc:
+                    print(f"[export_csharp_bundle] Skipping CatBoost ONNX export: {exc}")
+            elif "XGBClassifier" in cls_name:
+                try:
+                    from onnxmltools.convert import convert_xgboost
+                    from onnxmltools.convert.common.data_types import FloatTensorType
+
+                    booster = member.get_booster()
+                    orig_names = booster.feature_names
+                    try:
+                        booster.feature_names = [f"f{i}" for i in range(len(feature_names))]
+                        initial_type = [("input", FloatTensorType([None, len(feature_names)]))]
+                        onnx_model = convert_xgboost(
+                            member,
+                            initial_types=initial_type,
+                            options={id(member): {"zipmap": False}},
+                        )
+                    finally:
+                        booster.feature_names = orig_names
+
+                    file_name = "xgboost_model.onnx"
+                    xgb_path = out_dir / file_name
+                    xgb_path.write_bytes(onnx_model.SerializeToString())
+                    onnx_models.append(file_name)
+                    exported[f"xgboost_onnx_{idx}"] = xgb_path
+                except Exception as exc:
+                    print(f"[export_csharp_bundle] Skipping XGBoost ONNX export: {exc}")
+            else:
+                print(f"[export_csharp_bundle] Skipping unsupported member type: {cls_name}")
+
+        if not onnx_models:
+            raise ValueError("ONNX export produced zero models.")
+
+        if has_neural_mlp:
+            try:
+                import torch
+
+                mlp_mod = text_stacker._mlp.cpu().eval()
+                dummy_dim = int(np.asarray(text_stacker.coef_).shape[1])
+                dummy_in = torch.zeros((1, dummy_dim), dtype=torch.float32)
+                mlp_path = out_dir / "text_mlp.onnx"
+                torch.onnx.export(
+                    mlp_mod,
+                    dummy_in,
+                    str(mlp_path),
+                    input_names=["input"],
+                    output_names=["logits"],
+                    dynamic_axes={"input": {0: "batch"}, "logits": {0: "batch"}},
+                    opset_version=17,
+                )
+                exported["text_mlp_onnx"] = mlp_path
+            except Exception as exc:
+                print(f"[export_csharp_bundle] Skipping text_mlp ONNX export: {exc}")
+                has_neural_mlp = False
 
     payload: dict[str, Any] = {
         "embed_model": embed_model,
@@ -1124,6 +1223,9 @@ def export_csharp_bundle(
         "platt_input_space": "logit",
         "platt_a": [float(v) for v in bundle.get("platt_a", [-1.0, -1.0, -1.0])],
         "platt_b": [float(v) for v in bundle.get("platt_b", [0.0, 0.0, 0.0])],
+        "onnx_models": onnx_models,
+        "has_neural_mlp": has_neural_mlp,
+        "thresholds": {str(k): float(v) for k, v in (thresholds or {}).items()},
         "pos_proto_vec": (
             np.asarray(pos_proto_vec, dtype=np.float32).tolist()
             if pos_proto_vec is not None
@@ -1165,24 +1267,6 @@ def export_csharp_bundle(
     tmp_json = json_path.with_suffix(".json.tmp")
     tmp_json.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     tmp_json.replace(json_path)
-
-    exported: dict[str, Path] = {"model_bundle_json": json_path}
-
-    if export_onnx:
-        lgbm_model = bundle.get("model")
-        if not isinstance(lgbm_model, lgb.LGBMClassifier):
-            raise ValueError("ONNX export requires a fitted LGBMClassifier in bundle['model']")
-        from onnxmltools.convert import convert_lightgbm
-        from onnxmltools.convert.common.data_types import FloatTensorType
-
-        initial_type = [("input", FloatTensorType([None, len(feature_names)]))]
-        onnx_model = convert_lightgbm(
-            lgbm_model,
-            initial_types=initial_type,
-            options={id(lgbm_model): {"zipmap": False}},
-        )
-        onnx_path = out_dir / "lgbm_model.onnx"
-        onnx_path.write_bytes(onnx_model.SerializeToString())
-        exported["lgbm_onnx"] = onnx_path
+    exported["model_bundle_json"] = json_path
 
     return exported

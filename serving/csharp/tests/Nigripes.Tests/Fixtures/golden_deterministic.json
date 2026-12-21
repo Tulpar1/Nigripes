@@ -1,0 +1,436 @@
+{
+  "kap_cases": [
+    {
+      "name": "bedelsiz_spk_approved",
+      "source": "kap",
+      "disclosure_class": "SERMAYE",
+      "title": "Bedelsiz Sermaye Artırımı Hakkında SPK Onayı",
+      "body": "Şirketimizin %300 oranında iç kaynaklardan bedelsiz sermaye artırımı başvurusu SPK tarafından onaylanmıştır.",
+      "expected_disclosure_class": "SERMAYE",
+      "expected": {
+        "kap_is_official": 1.0,
+        "kap_bedelsiz_pct": 0.5,
+        "kap_bedelli_pct": 0.0,
+        "kap_terp_factor": 0.6666666666666666,
+        "kap_spk_stage": 3.0,
+        "kap_contract_rev_pct": 0.0,
+        "kap_contract_value_tl": 0.0,
+        "kap_dividend_signal": 0.0,
+        "kap_buyback_signal": 0.0,
+        "kap_event_polarity": 0.0,
+        "kap_signal_score": 0.7364688793449419,
+        "kap_event_strength": 0.7364688793449419,
+        "event_type": "KAP_BEDELSIZ"
+      }
+    },
+    {
+      "name": "bedelli_board",
+      "source": "kap",
+      "disclosure_class": "SERMAYE",
+      "title": "Bedelli Sermaye Artırımı Kararı",
+      "body": "Yönetim kurulu kararı ile %100 oranında bedelli sermaye artırımı yapılmasına karar verilmiştir.",
+      "expected_disclosure_class": "SERMAYE",
+      "expected": {
+        "kap_is_official": 1.0,
+        "kap_bedelsiz_pct": 0.0,
+        "kap_bedelli_pct": 1.0,
+        "kap_terp_factor": 0.5,
+        "kap_spk_stage": 1.0,
+        "kap_contract_rev_pct": 0.0,
+        "kap_contract_value_tl": 0.0,
+        "kap_dividend_signal": 0.0,
+        "kap_buyback_signal": 0.0,
+        "kap_event_polarity": 0.0,
+        "kap_signal_score": -1.1865012717615586,
+        "kap_event_strength": 1.1865012717615586,
+        "event_type": "KAP_BEDELLI"
+      }
+    },
+    {
+      "name": "karma_sermaye",
+      "source": "kap",
+      "disclosure_class": "SERMAYE",
+      "title": "Sermaye Artırımı Hakkında",
+      "body": "Şirketimizin %200 bedelsiz ve %50 bedelli sermaye artırımı için SPK'ya başvuru yapılmıştır.",
+      "expected_disclosure_class": "SERMAYE",
+      "expected": {
+        "kap_is_official": 1.0,
+        "kap_bedelsiz_pct": 2.0,
+        "kap_bedelli_pct": 0.5,
+        "kap_terp_factor": 0.2857142857142857,
+        "kap_spk_stage": 2.0,
+        "kap_contract_rev_pct": 0.0,
+        "kap_contract_value_tl": 0.0,
+        "kap_dividend_signal": 0.0,
+        "kap_buyback_signal": 0.0,
+        "kap_event_polarity": 0.0,
+        "kap_signal_score": 0.5126491968936405,
+        "kap_event_strength": 0.5126491968936405,
+        "event_type": "KAP_KARMA_SERMAYE"
+      }
+    },
+    {
+      "name": "tahsisli",
+      "source": "kap",
+      "disclosure_class": "SERMAYE",
+      "title": "Tahsisli Sermaye Artırımı",
+      "body": "Nitelikli yatırımcılara tahsisli sermaye artırımı için yönetim kurulu kararı alınmıştır.",
+      "expected_disclosure_class": "SERMAYE",
+      "expected": {
+        "kap_is_official": 1.0,
+        "kap_bedelsiz_pct": 0.0,
+        "kap_bedelli_pct": 0.0,
+        "kap_terp_factor": 1.0,
+        "kap_spk_stage": 1.0,
+        "kap_contract_rev_pct": 0.0,
+        "kap_contract_value_tl": 0.0,
+        "kap_dividend_signal": 0.0,
+        "kap_buyback_signal": 0.0,
+        "kap_event_polarity": 0.0,
+        "kap_signal_score": -0.6,
+        "kap_event_strength": 0.6,
+        "event_type": "KAP_TAHSISLI"
+      }
+    },
+    {
+      "name": "yeni_is_rev_pct",
+      "source": "kap",
+      "disclosure_class": "YENI_IS",
+      "title": "Yeni İş İlişkisi",
+      "body": "Yeni iş ilişkisi kapsamında imzalanan sözleşme kamuya açıklanan son yıllık hasılata oranı %18,5'tir. Tutar 120 milyon USD'dir.",
+      "expected_disclosure_class": "YENI_IS",
+      "expected": {
+        "kap_is_official": 1.0,
+        "kap_bedelsiz_pct": 0.0,
+        "kap_bedelli_pct": 0.0,
+        "kap_terp_factor": 1.0,
+        "kap_spk_stage": 0.0,
+        "kap_contract_rev_pct": 0.185,
+        "kap_contract_value_tl": 4200000000.0,
+        "kap_dividend_signal": 0.0,
+        "kap_buyback_signal": 0.0,
+        "kap_event_polarity": 1.0,
+        "kap_signal_score": 1.6668963548356466,
+        "kap_event_strength": 1.6668963548356466,
+        "event_type": "KAP_YENI_IS"
+      }
+    },
+    {
+      "name": "yeni_is_fx_only",
+      "source": "kap",
+      "disclosure_class": "YENI_IS",
+      "title": "İhale Sözleşmesi",
+      "body": "Şirketimiz 5 milyon EUR tutarında sözleşme imzalanmıştır.",
+      "expected_disclosure_class": "YENI_IS",
+      "expected": {
+        "kap_is_official": 1.0,
+        "kap_bedelsiz_pct": 0.0,
+        "kap_bedelli_pct": 0.0,
+        "kap_terp_factor": 1.0,
+        "kap_spk_stage": 0.0,
+        "kap_contract_rev_pct": 0.0,
+        "kap_contract_value_tl": 190000000.0,
+        "kap_dividend_signal": 0.0,
+        "kap_buyback_signal": 0.0,
+        "kap_event_polarity": 1.0,
+        "kap_signal_score": 1.35,
+        "kap_event_strength": 1.35,
+        "event_type": "KAP_YENI_IS"
+      }
+    },
+    {
+      "name": "is_iptal",
+      "source": "kap",
+      "disclosure_class": "YENI_IS",
+      "title": "İhale İptali",
+      "body": "Daha önce açıklanan ihale iptal edilmiş ve sözleşmenin feshi gerçekleştirilmiştir.",
+      "expected_disclosure_class": "YENI_IS",
+      "expected": {
+        "kap_is_official": 1.0,
+        "kap_bedelsiz_pct": 0.0,
+        "kap_bedelli_pct": 0.0,
+        "kap_terp_factor": 1.0,
+        "kap_spk_stage": 0.0,
+        "kap_contract_rev_pct": 0.0,
+        "kap_contract_value_tl": 0.0,
+        "kap_dividend_signal": 0.0,
+        "kap_buyback_signal": 0.0,
+        "kap_event_polarity": -1.0,
+        "kap_signal_score": -1.8,
+        "kap_event_strength": 1.8,
+        "event_type": "KAP_IS_IPTAL"
+      }
+    },
+    {
+      "name": "temettu_pozitif",
+      "source": "kap",
+      "disclosure_class": "TEMETTU",
+      "title": "Kar Payı Dağıtım Teklifi",
+      "body": "Hisse başına brüt 4,50 TL nakit temettü dağıtılmasına karar verilmiştir.",
+      "expected_disclosure_class": "TEMETTU",
+      "expected": {
+        "kap_is_official": 1.0,
+        "kap_bedelsiz_pct": 0.0,
+        "kap_bedelli_pct": 0.0,
+        "kap_terp_factor": 1.0,
+        "kap_spk_stage": 0.0,
+        "kap_contract_rev_pct": 0.0,
+        "kap_contract_value_tl": 0.0,
+        "kap_dividend_signal": 1.0,
+        "kap_buyback_signal": 0.0,
+        "kap_event_polarity": 0.0,
+        "kap_signal_score": 0.9,
+        "kap_event_strength": 0.9,
+        "event_type": "KAP_TEMETTU"
+      }
+    },
+    {
+      "name": "temettu_yok",
+      "source": "kap",
+      "disclosure_class": "TEMETTU",
+      "title": "Kar Payı Dağıtım İşlemlerine İlişkin Bildirim",
+      "body": "2025 yılı karının dağıtılmamasına karar verilmiştir.",
+      "expected_disclosure_class": "TEMETTU",
+      "expected": {
+        "kap_is_official": 1.0,
+        "kap_bedelsiz_pct": 0.0,
+        "kap_bedelli_pct": 0.0,
+        "kap_terp_factor": 1.0,
+        "kap_spk_stage": 0.0,
+        "kap_contract_rev_pct": 0.0,
+        "kap_contract_value_tl": 0.0,
+        "kap_dividend_signal": -1.0,
+        "kap_buyback_signal": 0.0,
+        "kap_event_polarity": 0.0,
+        "kap_signal_score": -0.75,
+        "kap_event_strength": 0.75,
+        "event_type": "KAP_TEMETTU_YOK"
+      }
+    },
+    {
+      "name": "geri_alim_program",
+      "source": "kap",
+      "disclosure_class": "ODA_GENEL",
+      "title": "Pay Geri Alım Programı",
+      "body": "Yönetim kurulu tarafından 500 milyon TL tutarında yeni bir pay geri alım programının başlatılmasına karar verilmiştir.",
+      "expected_disclosure_class": "DIGER_KAP",
+      "expected": {
+        "kap_is_official": 1.0,
+        "kap_bedelsiz_pct": 0.0,
+        "kap_bedelli_pct": 0.0,
+        "kap_terp_factor": 1.0,
+        "kap_spk_stage": 0.0,
+        "kap_contract_rev_pct": 0.0,
+        "kap_contract_value_tl": 0.0,
+        "kap_dividend_signal": 0.0,
+        "kap_buyback_signal": 1.0,
+        "kap_event_polarity": 0.0,
+        "kap_signal_score": 1.25,
+        "kap_event_strength": 1.25,
+        "event_type": "KAP_GERI_ALIM_PROGRAM"
+      }
+    },
+    {
+      "name": "negatif_sok_ceza",
+      "source": "kap",
+      "disclosure_class": "ODA_GENEL",
+      "title": "İdari Para Cezası Bildirimi",
+      "body": "Rekabet Kurumu soruşturması sonucunda şirketimize idari para cezası verilmiştir.",
+      "expected_disclosure_class": "DIGER_KAP",
+      "expected": {
+        "kap_is_official": 1.0,
+        "kap_bedelsiz_pct": 0.0,
+        "kap_bedelli_pct": 0.0,
+        "kap_terp_factor": 1.0,
+        "kap_spk_stage": 0.0,
+        "kap_contract_rev_pct": 0.0,
+        "kap_contract_value_tl": 0.0,
+        "kap_dividend_signal": 0.0,
+        "kap_buyback_signal": 0.0,
+        "kap_event_polarity": -1.0,
+        "kap_signal_score": -1.75,
+        "kap_event_strength": 1.75,
+        "event_type": "KAP_NEGATIF_SOK"
+      }
+    },
+    {
+      "name": "non_kap",
+      "source": "bloomberght",
+      "disclosure_class": "NON_KAP",
+      "title": "Bedelsiz sermaye artırımı beklentisi",
+      "body": "Piyasada %500 bedelsiz beklentisi konuşuluyor.",
+      "expected_disclosure_class": "NON_KAP",
+      "expected": {
+        "kap_is_official": 0.0,
+        "kap_bedelsiz_pct": 0.0,
+        "kap_bedelli_pct": 0.0,
+        "kap_terp_factor": 1.0,
+        "kap_spk_stage": 0.0,
+        "kap_contract_rev_pct": 0.0,
+        "kap_contract_value_tl": 0.0,
+        "kap_dividend_signal": 0.0,
+        "kap_buyback_signal": 0.0,
+        "kap_event_polarity": 0.0,
+        "kap_signal_score": 0.0,
+        "kap_event_strength": 0.0,
+        "event_type": "NON_KAP"
+      }
+    }
+  ],
+  "terp_cases": [
+    {
+      "cum_price": 100.0,
+      "bedelli_ratio": 1.0,
+      "bedelsiz_ratio": 0.0,
+      "rights_price": 1.0,
+      "cash_dividend": 0.0,
+      "expected": 50.5
+    },
+    {
+      "cum_price": 120.0,
+      "bedelli_ratio": 0.0,
+      "bedelsiz_ratio": 2.0,
+      "rights_price": 1.0,
+      "cash_dividend": 0.0,
+      "expected": 40.0
+    },
+    {
+      "cum_price": 50.0,
+      "bedelli_ratio": 0.5,
+      "bedelsiz_ratio": 1.0,
+      "rights_price": 2.0,
+      "cash_dividend": 5.0,
+      "expected": 18.4
+    }
+  ],
+  "sector_cases": [
+    {
+      "name": "banvit_china",
+      "title": "China lifts ban on Turkish poultry exports",
+      "body": "Beijing officially reopened market access for Turkish chicken producers.",
+      "zs_fin_diff": 0.4,
+      "expected_hits": [
+        {
+          "sector": "GIDA_ICECEK_TARIM",
+          "tickers": [
+            "AEFES",
+            "BANVT",
+            "CCOLA",
+            "OBAMS",
+            "TABGD",
+            "TUKAS",
+            "ULKER"
+          ],
+          "direction_score": 0.8,
+          "shock_score": 0.8400000000000001,
+          "matched_terms": [
+            "poultry"
+          ]
+        },
+        {
+          "sector": "PERAKENDE_TEKSTIL",
+          "tickers": [
+            "BIMAS",
+            "MAVI",
+            "MGROS",
+            "SOKM"
+          ],
+          "direction_score": 0.8,
+          "shock_score": 0.8400000000000001,
+          "matched_terms": [
+            "market"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "brent_spike",
+      "title": "Brent petrol fiyatı sert yükseldi",
+      "body": "Brent oil surged 6% amid Middle East supply disruption.",
+      "zs_fin_diff": -0.2,
+      "expected_hits": [
+        {
+          "sector": "HAVACILIK_ULASIM",
+          "tickers": [
+            "GRSEL",
+            "PGSUS",
+            "RYSAS",
+            "TAVHL",
+            "THYAO"
+          ],
+          "direction_score": -0.6,
+          "shock_score": -0.63,
+          "matched_terms": [
+            "brent petrol"
+          ]
+        },
+        {
+          "sector": "RAFINERI_KIMYA_GUBRE",
+          "tickers": [
+            "AKSA",
+            "AYGAZ",
+            "EGGUB",
+            "GUBRF",
+            "HEKTS",
+            "KORDS",
+            "PETKM",
+            "SASA",
+            "TUPRS"
+          ],
+          "direction_score": -0.4,
+          "shock_score": -0.42000000000000004,
+          "matched_terms": [
+            "brent petrol"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "tcmb_rate_cut",
+      "title": "TCMB sürpriz faiz indirimi yaptı",
+      "body": "Merkez Bankası politika faizini 250 baz puan indirdi.",
+      "zs_fin_diff": 0.5,
+      "expected_hits": [
+        {
+          "sector": "BANKACILIK_FINANS",
+          "tickers": [
+            "AKBNK",
+            "ALBRK",
+            "ANHYT",
+            "ANSGR",
+            "GARAN",
+            "HALKB",
+            "ISCTR",
+            "ISMEN",
+            "TSKB",
+            "TURSG",
+            "VAKBN",
+            "YKBNK"
+          ],
+          "direction_score": 0.75,
+          "shock_score": 1.125,
+          "matched_terms": [
+            "faiz indirimi",
+            "merkez bankası",
+            "politika faizi",
+            "tcmb"
+          ]
+        },
+        {
+          "sector": "GYO_GAYRIMENKUL",
+          "tickers": [
+            "EKGYO",
+            "RGYAS",
+            "SNGYO",
+            "TRGYO"
+          ],
+          "direction_score": 0.75,
+          "shock_score": 0.7875000000000001,
+          "matched_terms": [
+            "faiz indirimi"
+          ]
+        }
+      ]
+    }
+  ]
+}

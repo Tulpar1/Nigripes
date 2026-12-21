@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Nigripes.Cli/Nigripes.Cli.csproj" />
+    <Project Path="src/Nigripes.Core/Nigripes.Core.csproj" />
+    <Project Path="src/Nigripes.Ingestors/Nigripes.Ingestors.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Nigripes.Tests/Nigripes.Tests.csproj" />
+  </Folder>
+</Solution>
