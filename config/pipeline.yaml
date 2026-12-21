@@ -50,7 +50,9 @@ labeling:
   min_barrier_pct: 0.010
   eod_cap_time: "17:55"
   label_mode: "mfe_up"
-  mfe_target_pct: 0.010
+  mfe_target_pct: 0.015
+  intraday_mfe_target_pct: 0.010
+  overnight_mfe_target_pct: 0.015
   mfe_max_adverse_pct: 0.025
   directional_min_ret: 0.005
 

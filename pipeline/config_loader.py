@@ -56,6 +56,8 @@ class LabelingConfig(BaseModel):
     eod_cap_time: str = "17:55"
     label_mode: Literal["alpha", "absolute", "absolute_and_alpha", "mfe_up", "directional_up"] = "alpha"
     mfe_target_pct: float = 0.015
+    intraday_mfe_target_pct: Optional[float] = None
+    overnight_mfe_target_pct: Optional[float] = None
     mfe_max_adverse_pct: float = 0.025
     directional_min_ret: float = 0.005
 

@@ -931,6 +931,7 @@ def run_ablation_backtest(
             dual_15 = np.zeros(len(sc), dtype=bool)
             dual_10 = np.zeros(len(sc), dtype=bool)
             dual_05 = np.zeros(len(sc), dtype=bool)
+            low_std = np.ones(len(sc), dtype=bool)
             for _fid, grp in sc.groupby("fold_id", sort=True):
                 idx = grp.index.to_numpy()
                 hp = grp["p_up"].to_numpy()
@@ -938,8 +939,13 @@ def run_ablation_backtest(
                 dual_15[idx] = (hp >= float(np.quantile(hp, 0.85))) & (tp >= float(np.quantile(tp, 0.85)))
                 dual_10[idx] = (hp >= float(np.quantile(hp, 0.90))) & (tp >= float(np.quantile(tp, 0.90)))
                 dual_05[idx] = (hp >= float(np.quantile(hp, 0.95))) & (tp >= float(np.quantile(tp, 0.95)))
+                if "p_up_std" in grp.columns:
+                    low_std[idx] = grp["p_up_std"].to_numpy() <= float(grp["p_up_std"].median())
 
+            llm_pr = _sc_col("llm_priced_in", 0.0)
             fresh_cat = ((llm_cat >= 0.5) & (llm_dir >= 1.0)) | (kap_sig >= 0.8)
+            strict_fresh_cat = ((llm_cat >= 0.5) & (llm_dir >= 1.0) & (llm_pr < 0.5)) | (kap_sig >= 1.2)
+            tape_pos = (_sc_col("news_bar_ret", 0.0) > 0.0) if has_intra else (_sc_col("first_5m_ret", 0.0) > 0.0)
 
             def _eval_sc(label: str, mask: np.ndarray) -> None:
                 sub = sc.loc[mask]
@@ -976,6 +982,8 @@ def run_ablation_backtest(
             _eval_sc("SC-4: Dual-Brain Top 10% + Green XU100 + Clean Start", dual_10 & no_bed & green_xu & clean_start)
             _eval_sc("SC-5: Dual-Brain Top 5% + Green XU100 (Ultra-Sniper)", dual_05 & no_bed & green_xu)
             _eval_sc("SC-6: Dual-Brain Top 15% + Green XU100 + Fresh Catalyst", dual_15 & no_bed & green_xu & fresh_cat)
+            _eval_sc("SC-7: Diamond-10 (Dual Top 10% + Green XU100 + Strict Cat + Low Std)", dual_10 & no_bed & green_xu & strict_fresh_cat & low_std)
+            _eval_sc("SC-8: Diamond-5 (Dual Top 5% + Green XU100 + Tape + Low Exhaust)", dual_05 & no_bed & green_xu & tape_pos & (r5d < 0.08))
 
     return AblationReport(
         results=metrics_by_variant,
