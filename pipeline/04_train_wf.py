@@ -717,6 +717,7 @@ def train_ablation_suite(
     label_end_col: str,
     cfg: TrainingConfig,
     time_col: str = "entry_ts",
+    variants: tuple[str, ...] | None = None,
 ) -> dict[str, WalkForwardResult]:
     """Train all 3 mandatory ablation variants ('tech_only', 'nlp_macro_only', 'full_hybrid') via Walk-Forward."""
     work = df.copy()
@@ -776,6 +777,8 @@ def train_ablation_suite(
         "nlp_macro_only": (nlp_macro_base_cols, True),
         "full_hybrid": (tech_base_cols + nlp_macro_base_cols, True),
     }
+    if variants is not None:
+        variant_configs = {k: v for k, v in variant_configs.items() if k in variants}
 
     oof_columns = [
         "row_idx",
