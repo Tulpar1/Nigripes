@@ -369,15 +369,14 @@ def run_distillation_audit(
         tz_name=tz_name,
     )
 
-    print(f"[{head_name}] Step 3/4: Training Distilled Student (Local Zero-LLM ONNX) full_hybrid...")
-    wf_student_fh = m04.train_ablation_suite(
+    print(f"[{head_name}] Step 3/4: Training Distilled Student (Local Zero-LLM ONNX) tech_only + full_hybrid...")
+    wf_student = m04.train_ablation_suite(
         df=distilled_df,
         target_col=target_col,
         label_end_col=label_end_col,
         cfg=train_cfg,
-        variants=("full_hybrid",),
+        variants=("tech_only", "full_hybrid"),
     )
-    wf_student = {"tech_only": wf_teacher["tech_only"], "full_hybrid": wf_student_fh["full_hybrid"]}
     rep_student = m05.run_ablation_backtest(
         ablation_results=wf_student,
         ohlcv_df=ohlcv_df,
@@ -387,15 +386,14 @@ def run_distillation_audit(
         tz_name=tz_name,
     )
 
-    print(f"[{head_name}] Step 4/4: Training No-LLM baseline full_hybrid...")
-    wf_nollm_fh = m04.train_ablation_suite(
+    print(f"[{head_name}] Step 4/4: Training No-LLM baseline tech_only + full_hybrid...")
+    wf_nollm = m04.train_ablation_suite(
         df=no_llm_df,
         target_col=target_col,
         label_end_col=label_end_col,
         cfg=train_cfg,
-        variants=("full_hybrid",),
+        variants=("tech_only", "full_hybrid"),
     )
-    wf_nollm = {"tech_only": wf_teacher["tech_only"], "full_hybrid": wf_nollm_fh["full_hybrid"]}
     rep_nollm = m05.run_ablation_backtest(
         ablation_results=wf_nollm,
         ohlcv_df=ohlcv_df,
