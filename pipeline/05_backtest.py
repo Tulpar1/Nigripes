@@ -54,6 +54,7 @@ class AblationReport:
     kap_module_breakdown: list[dict[str, Any]] = field(default_factory=list)
     sniper_confluence: list[dict[str, Any]] = field(default_factory=list)
     super_consensus: list[dict[str, Any]] = field(default_factory=list)
+    stress_tests: list[dict[str, Any]] = field(default_factory=list)
     feature_importances: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
 
@@ -164,7 +165,10 @@ def build_ticker_bars_index(
     """Pre-index OHLCV bars per ticker once so repeated tau sweeps never re-copy/sort 10M rows."""
     if len(ohlcv_df) == 0:
         return {}
-    ohlcv_work = ohlcv_df[["ticker", "timestamp", "high", "low", "close"]].copy()
+    cols_need = ["ticker", "timestamp", "high", "low", "close"]
+    if "open" in ohlcv_df.columns:
+        cols_need.append("open")
+    ohlcv_work = ohlcv_df[cols_need].copy()
     ohlcv_work["timestamp"] = _ensure_utc_ns(ohlcv_work["timestamp"])
     ohlcv_work = ohlcv_work.sort_values(["ticker", "timestamp"], kind="mergesort")
 
@@ -182,6 +186,7 @@ def build_ticker_bars_index(
             "ts_ns": ts_ns,
             "local_dates": local_dates,
             "local_sec": local_sec,
+            "open": grp["open"].to_numpy(dtype=np.float64) if "open" in grp.columns else grp["close"].to_numpy(dtype=np.float64),
             "high": grp["high"].to_numpy(dtype=np.float64),
             "low": grp["low"].to_numpy(dtype=np.float64),
             "close": grp["close"].to_numpy(dtype=np.float64),
@@ -985,6 +990,109 @@ def run_ablation_backtest(
             _eval_sc("SC-7: Diamond-10 (Dual Top 10% + Green XU100 + Strict Cat + Low Std)", dual_10 & no_bed & green_xu & strict_fresh_cat & low_std)
             _eval_sc("SC-8: Diamond-5 (Dual Top 5% + Green XU100 + Tape + Low Exhaust)", dual_05 & no_bed & green_xu & tape_pos & (r5d < 0.08))
 
+    # Institutional Pre-Production Stress Tests (Leave-Top-3-Out, 36 bps RT Cost, +5m Extra Latency)
+    stress_rows: list[dict[str, Any]] = []
+    if len(full_oof) > 0 and len(tech_oof) > 0 and "y_true" in full_oof.columns and len(sc) > 0:
+        zero_tau_base = cfg.model_copy(update={"min_confidence_tau": 0.0})
+        heavy_cost_cfg = cfg.model_copy(
+            update={"min_confidence_tau": 0.0, "one_way_cost_bps": max(18, int(cfg.one_way_cost_bps) + 6)}
+        )
+
+        def _delay_entry_5m(sub_df: pd.DataFrame) -> pd.DataFrame:
+            delayed_rows: list[dict[str, Any]] = []
+            ts_series = _ensure_utc_ns(sub_df["entry_ts"])
+            for idx_i, row in enumerate(sub_df.itertuples(index=False)):
+                tk = str(row.ticker)
+                bars = shared_ticker_bars.get(tk)
+                if bars is None:
+                    continue
+                t0 = pd.Timestamp(ts_series.iloc[idx_i])
+                t_next = t0 + pd.Timedelta(minutes=5)
+                t_next_ns = int(t_next.as_unit("ns").value)
+                pos = int(np.searchsorted(bars["ts_ns"], t_next_ns, side="left"))
+                if pos >= len(bars["ts_ns"]):
+                    continue
+                if bars["local_dates"][pos] != t0.tz_convert(tz_name).date():
+                    continue
+                new_open = float(bars["open"][pos])
+                if not np.isfinite(new_open) or new_open <= 0.0:
+                    continue
+                rdict = sub_df.iloc[idx_i].to_dict()
+                rdict["entry_ts"] = pd.Timestamp(int(bars["ts_ns"][pos]), unit="ns", tz="UTC")
+                rdict["entry_price"] = np.float32(new_open)
+                delayed_rows.append(rdict)
+            if not delayed_rows:
+                return sub_df.iloc[0:0].copy()
+            return pd.DataFrame(delayed_rows)
+
+        def _run_stress(label: str, mask: np.ndarray) -> None:
+            sub = sc.loc[mask].copy()
+            if len(sub) < 5:
+                return
+            sub_sig = sub.assign(p_up=1.0, p_down=0.0)
+            base_m, base_tr = simulate_head_backtest(
+                oof_df=sub_sig,
+                ohlcv_df=ohlcv_df,
+                horizon_bars=horizon_bars,
+                cfg=zero_tau_base,
+                eod_cap_time=eod_cap_time,
+                ticker_bars=shared_ticker_bars,
+            )
+            filled_rets = (
+                base_tr.loc[base_tr["status"] == "filled", "net_return"]
+                .dropna()
+                .to_numpy(dtype=np.float64)
+            )
+            if len(filled_rets) > 3:
+                trimmed = np.sort(filled_rets)[:-3]
+                pf_no3 = _compute_profit_factor(trimmed)
+                ret_no3 = float(np.prod(1.0 + trimmed) - 1.0)
+            else:
+                pf_no3, ret_no3 = 0.0, 0.0
+
+            heavy_m, _ = simulate_head_backtest(
+                oof_df=sub_sig,
+                ohlcv_df=ohlcv_df,
+                horizon_bars=horizon_bars,
+                cfg=heavy_cost_cfg,
+                eod_cap_time=eod_cap_time,
+                ticker_bars=shared_ticker_bars,
+            )
+
+            delayed_df = _delay_entry_5m(sub_sig)
+            if len(delayed_df) > 0:
+                lat_m, _ = simulate_head_backtest(
+                    oof_df=delayed_df,
+                    ohlcv_df=ohlcv_df,
+                    horizon_bars=max(1, int(horizon_bars) - 1),
+                    cfg=zero_tau_base,
+                    eod_cap_time=eod_cap_time,
+                    ticker_bars=shared_ticker_bars,
+                )
+            else:
+                lat_m = base_m
+
+            stress_rows.append(
+                {
+                    "tier": label,
+                    "n_trades": base_m.n_trades,
+                    "base_pf": base_m.profit_factor,
+                    "base_ret": base_m.total_return,
+                    "no_top3_pf": pf_no3,
+                    "no_top3_ret": ret_no3,
+                    "heavy_cost_pf": heavy_m.profit_factor,
+                    "heavy_cost_ret": heavy_m.total_return,
+                    "latency_5m_pf": lat_m.profit_factor,
+                    "latency_5m_ret": lat_m.total_return,
+                }
+            )
+
+        _run_stress("SC-3: Dual Top 10% + Green XU100", dual_10 & no_bed & green_xu)
+        _run_stress("SC-5: Dual Top 5% + Green XU100", dual_05 & no_bed & green_xu)
+        _run_stress("SC-4: Dual Top 10% + Green XU100 + Clean", dual_10 & no_bed & green_xu & clean_start)
+        _run_stress("SC-1: Dual Top 15% (Broad Core)", dual_15 & no_bed)
+        _run_stress("Hard Veto Lane (Shield Verification)", (~no_bed) | (sc["p_up"].to_numpy() <= float(np.quantile(sc["p_up"].to_numpy(), 0.05))))
+
     return AblationReport(
         results=metrics_by_variant,
         gate_passed=bool(cond1 and cond2 and cond3),
@@ -997,6 +1105,7 @@ def run_ablation_backtest(
         kap_module_breakdown=kap_module_rows,
         sniper_confluence=sniper_rows,
         super_consensus=super_rows,
+        stress_tests=stress_rows,
         feature_importances=importances_by_variant,
     )
 
@@ -1162,6 +1271,25 @@ def format_ablation_markdown(report: AblationReport) -> str:
                 f"| {row['tier']} | {row['n_events']} | **{row['hit_y']:.2%}** | {row['lift_y_pp']:+.2f} pp | "
                 f"**{row['hit_10']:.2%}** | {row['lift_10_pp']:+.2f} pp | "
                 f"{row['n_trades']} | {pf_str} | {row['total_return']:.2%} |"
+            )
+
+    if report.stress_tests:
+        lines.append("")
+        lines.append("## Institutional Pre-Production Stress Tests (Leave-Top-3-Out / 36bps RT Cost / +5m Extra Latency)")
+        lines.append("")
+        lines.append("| Tier | Trades | Base PF / Ret | Leave-Top-3-Out PF / Ret | 36bps Cost PF / Ret | +5m Latency PF / Ret |")
+        lines.append("| --- | ---: | ---: | ---: | ---: | ---: |")
+        for row in report.stress_tests:
+            def _fmt(pf_v: float, ret_v: float) -> str:
+                ps = "inf" if math.isinf(float(pf_v)) else f"{float(pf_v):.3f}"
+                return f"**{ps}** / {float(ret_v):+.2%}"
+
+            lines.append(
+                f"| {row['tier']} | {row['n_trades']} | "
+                f"{_fmt(row['base_pf'], row['base_ret'])} | "
+                f"{_fmt(row['no_top3_pf'], row['no_top3_ret'])} | "
+                f"{_fmt(row['heavy_cost_pf'], row['heavy_cost_ret'])} | "
+                f"{_fmt(row['latency_5m_pf'], row['latency_5m_ret'])} |"
             )
 
     if report.feature_importances and any(report.feature_importances.values()):
