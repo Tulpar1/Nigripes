@@ -53,6 +53,7 @@ class AblationReport:
     llm_catalyst_breakdown: dict[str, dict[str, Any]] = field(default_factory=dict)
     kap_module_breakdown: list[dict[str, Any]] = field(default_factory=list)
     sniper_confluence: list[dict[str, Any]] = field(default_factory=list)
+    super_consensus: list[dict[str, Any]] = field(default_factory=list)
     feature_importances: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
 
@@ -882,6 +883,100 @@ def run_ablation_backtest(
         _eval_sniper("L4-Ultra: Fresh Cat + Regime + Consensus Top 15%", l4_ultra)
         _eval_sniper("Hard Veto Lane (Bottom 5% OR Bedelli/Neg KAP)", hard_veto)
 
+    # Dual-Brain Super-Consensus Sniper Evaluation (tech_only ∩ full_hybrid ∩ Green XU100 ∩ Clean Start)
+    super_rows: list[dict[str, Any]] = []
+    tech_oof = ablation_results["tech_only"].oof_df if "tech_only" in ablation_results else pd.DataFrame()
+    if len(full_oof) > 0 and len(tech_oof) > 0 and "y_true" in full_oof.columns:
+        sc = full_oof.merge(
+            tech_oof[["fold_id", "row_idx", "p_up"]].rename(columns={"p_up": "tech_p_up"}),
+            on=["fold_id", "row_idx"],
+            how="inner",
+        )
+        if len(sc) > 0:
+            sc["_hit_1pct"] = _compute_mfe_hit_flags(
+                sc,
+                ticker_bars=shared_ticker_bars,
+                horizon_bars=horizon_bars,
+                eod_cap_time=eod_cap_time,
+                tz_name=tz_name,
+                target_pct=0.010,
+                max_adverse_pct=0.025,
+            )
+            sc_base_y = float(np.mean(sc["y_true"].to_numpy() == 1))
+            sc_base_10 = float(np.mean(sc["_hit_1pct"].to_numpy() > 0.5))
+            zero_tau_cfg = cfg.model_copy(update={"min_confidence_tau": 0.0})
+
+            def _sc_col(name: str, default: float = 0.0) -> np.ndarray:
+                if name in sc.columns:
+                    return pd.to_numeric(sc[name], errors="coerce").fillna(default).to_numpy(dtype=np.float64)
+                return np.full(len(sc), default, dtype=np.float64)
+
+            kap_sig = _sc_col("kap_signal_score", 0.0)
+            kap_bed = _sc_col("kap_bedelli_pct", 0.0)
+            llm_cat = _sc_col("llm_is_catalyst", 0.0)
+            llm_dir = _sc_col("llm_direction", 0.0)
+            b1h = _sc_col("bench_ret_1h", 0.0)
+            b1d = _sc_col("bench_ret_1d", 0.0)
+            r5d = _sc_col("ret_5d", 0.0)
+            no_bed = (kap_bed <= 0.0) & (kap_sig > -0.8)
+            green_xu = (b1d >= 0.0) & (b1h >= 0.0)
+
+            has_intra = "news_bar_ret" in sc.columns and bool(sc["news_bar_ret"].notna().any())
+            if has_intra:
+                clean_start = (_sc_col("news_bar_ret", 0.0) > 0.0) & (r5d < 0.08)
+            else:
+                gap_arr = _sc_col("opening_gap_ratio", 0.0)
+                clean_start = (gap_arr >= 0.0) & (gap_arr <= 0.025) & (r5d < 0.08)
+
+            dual_15 = np.zeros(len(sc), dtype=bool)
+            dual_10 = np.zeros(len(sc), dtype=bool)
+            dual_05 = np.zeros(len(sc), dtype=bool)
+            for _fid, grp in sc.groupby("fold_id", sort=True):
+                idx = grp.index.to_numpy()
+                hp = grp["p_up"].to_numpy()
+                tp = grp["tech_p_up"].to_numpy()
+                dual_15[idx] = (hp >= float(np.quantile(hp, 0.85))) & (tp >= float(np.quantile(tp, 0.85)))
+                dual_10[idx] = (hp >= float(np.quantile(hp, 0.90))) & (tp >= float(np.quantile(tp, 0.90)))
+                dual_05[idx] = (hp >= float(np.quantile(hp, 0.95))) & (tp >= float(np.quantile(tp, 0.95)))
+
+            fresh_cat = ((llm_cat >= 0.5) & (llm_dir >= 1.0)) | (kap_sig >= 0.8)
+
+            def _eval_sc(label: str, mask: np.ndarray) -> None:
+                sub = sc.loc[mask]
+                n_ev = int(len(sub))
+                if n_ev == 0:
+                    return
+                hy = float(np.mean(sub["y_true"].to_numpy() == 1))
+                h10 = float(np.mean(sub["_hit_1pct"].to_numpy() > 0.5))
+                sm, _ = simulate_head_backtest(
+                    oof_df=sub.assign(p_up=1.0, p_down=0.0),
+                    ohlcv_df=ohlcv_df,
+                    horizon_bars=horizon_bars,
+                    cfg=zero_tau_cfg,
+                    eod_cap_time=eod_cap_time,
+                    ticker_bars=shared_ticker_bars,
+                )
+                super_rows.append(
+                    {
+                        "tier": label,
+                        "n_events": n_ev,
+                        "hit_y": hy,
+                        "lift_y_pp": (hy - sc_base_y) * 100.0,
+                        "hit_10": h10,
+                        "lift_10_pp": (h10 - sc_base_10) * 100.0,
+                        "n_trades": sm.n_trades,
+                        "profit_factor": sm.profit_factor,
+                        "total_return": sm.total_return,
+                    }
+                )
+
+            _eval_sc("SC-1: Dual-Brain Top 15% (Tech ∩ Hybrid)", dual_15 & no_bed)
+            _eval_sc("SC-2: Dual-Brain Top 10% (Tech ∩ Hybrid)", dual_10 & no_bed)
+            _eval_sc("SC-3: Dual-Brain Top 10% + Green XU100", dual_10 & no_bed & green_xu)
+            _eval_sc("SC-4: Dual-Brain Top 10% + Green XU100 + Clean Start", dual_10 & no_bed & green_xu & clean_start)
+            _eval_sc("SC-5: Dual-Brain Top 5% + Green XU100 (Ultra-Sniper)", dual_05 & no_bed & green_xu)
+            _eval_sc("SC-6: Dual-Brain Top 15% + Green XU100 + Fresh Catalyst", dual_15 & no_bed & green_xu & fresh_cat)
+
     return AblationReport(
         results=metrics_by_variant,
         gate_passed=bool(cond1 and cond2 and cond3),
@@ -893,6 +988,7 @@ def run_ablation_backtest(
         llm_catalyst_breakdown=llm_catalyst_by_variant,
         kap_module_breakdown=kap_module_rows,
         sniper_confluence=sniper_rows,
+        super_consensus=super_rows,
         feature_importances=importances_by_variant,
     )
 
@@ -1041,6 +1137,21 @@ def format_ablation_markdown(report: AblationReport) -> str:
             pf_str = "inf" if math.isinf(pf_val) else f"{pf_val:.3f}"
             lines.append(
                 f"| {row['layer']} | {row['n_events']} | **{row['hit_15']:.2%}** | {row['lift_15_pp']:+.2f} pp | "
+                f"**{row['hit_10']:.2%}** | {row['lift_10_pp']:+.2f} pp | "
+                f"{row['n_trades']} | {pf_str} | {row['total_return']:.2%} |"
+            )
+
+    if report.super_consensus:
+        lines.append("")
+        lines.append("## Dual-Brain Super-Consensus Sniper Evaluation (Tech ∩ Hybrid ∩ Green XU100 ∩ Clean Start)")
+        lines.append("")
+        lines.append("| Super-Consensus Tier | Events | Target Hit (`y=1`) | Lift | Bot Hit (+1.0%) | Lift (+1.0%) | Trades | PF | Total Return |")
+        lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+        for row in report.super_consensus:
+            pf_val = float(row["profit_factor"])
+            pf_str = "inf" if math.isinf(pf_val) else f"{pf_val:.3f}"
+            lines.append(
+                f"| {row['tier']} | {row['n_events']} | **{row['hit_y']:.2%}** | {row['lift_y_pp']:+.2f} pp | "
                 f"**{row['hit_10']:.2%}** | {row['lift_10_pp']:+.2f} pp | "
                 f"{row['n_trades']} | {pf_str} | {row['total_return']:.2%} |"
             )

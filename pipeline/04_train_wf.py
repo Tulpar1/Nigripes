@@ -1033,6 +1033,16 @@ def train_ablation_suite(
                         if "bench_ret_1h" in te_slice.columns
                         else np.zeros(len(te_idx), dtype=np.float32)
                     ),
+                    "bench_ret_1d": (
+                        pd.to_numeric(te_slice["bench_ret_1d"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
+                        if "bench_ret_1d" in te_slice.columns
+                        else np.zeros(len(te_idx), dtype=np.float32)
+                    ),
+                    "fund_free_float_pct": (
+                        pd.to_numeric(te_slice["fund_free_float_pct"], errors="coerce").fillna(0.30).to_numpy(dtype=np.float32)
+                        if "fund_free_float_pct" in te_slice.columns
+                        else np.full(len(te_idx), 0.30, dtype=np.float32)
+                    ),
                     "ret_5d": (
                         pd.to_numeric(te_slice["ret_5d"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float32)
                         if "ret_5d" in te_slice.columns
