@@ -17,6 +17,7 @@ import pandas as pd
 from scipy.stats import spearmanr
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.metrics import r2_score, roc_auc_score
+from sklearn.neural_network import MLPClassifier, MLPRegressor
 from sklearn.preprocessing import StandardScaler
 
 from pipeline.config_loader import BacktestConfig, TrainingConfig
@@ -105,13 +106,28 @@ class _TabularMetaEncoder:
 
 
 class _SixHeadStudent:
-    """6 lightweight linear heads (5 Ridge + 1 LogisticRegression) on [bge-m3, KAP, source, class]."""
+    """6 lightweight heads predicting Qwen-14B fields on [bge-m3, KAP, source, class].
 
-    def __init__(self, ridge_alpha: float = 15.0, logreg_c: float = 0.5) -> None:
+    Supports:
+      - ``linear``: Ridge + LogisticRegression (baseline)
+      - ``mlp``: 2-layer ReLU MLP (128->32) for non-linear KAP x text interactions
+      - ``mlp_blend``: 50/50 blend of Linear + 2-layer MLP (best variance/bias tradeoff, <2MB pure-math export)
+    """
+
+    def __init__(
+        self,
+        ridge_alpha: float = 15.0,
+        logreg_c: float = 0.5,
+        student_kind: str = "linear",
+        random_state: int = 42,
+    ) -> None:
         self.ridge_alpha = float(ridge_alpha)
         self.logreg_c = float(logreg_c)
+        self.student_kind = str(student_kind).lower()
+        self.random_state = int(random_state)
         self.meta_enc = _TabularMetaEncoder()
         self.models: dict[str, Any] = {}
+        self.mlp_models: dict[str, Any] = {}
 
     def _build_X(self, df: pd.DataFrame, emb: np.ndarray, fit: bool = False) -> np.ndarray:
         if fit:
@@ -123,36 +139,91 @@ class _SixHeadStudent:
 
     def fit(self, df: pd.DataFrame, emb: np.ndarray) -> "_SixHeadStudent":
         X = self._build_X(df, emb, fit=True)
+        use_lin = self.student_kind in ("linear", "mlp_blend")
+        use_mlp = self.student_kind in ("mlp", "mlp_blend") and len(X) >= 120
+
         for col, kind, lo, hi in LLM_RAW_TARGETS:
             y = pd.to_numeric(df[col], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
             if kind == "clf":
                 yb = (y >= 0.5).astype(np.int64)
                 if len(np.unique(yb)) < 2:
-                    self.models[col] = float(np.mean(yb))
+                    const_val = float(np.mean(yb))
+                    if use_lin:
+                        self.models[col] = const_val
+                    if use_mlp:
+                        self.mlp_models[col] = const_val
                 else:
-                    clf = LogisticRegression(C=self.logreg_c, max_iter=300, solver="lbfgs")
-                    clf.fit(X, yb)
-                    self.models[col] = clf
+                    if use_lin:
+                        clf = LogisticRegression(C=self.logreg_c, max_iter=300, solver="lbfgs")
+                        clf.fit(X, yb)
+                        self.models[col] = clf
+                    if use_mlp:
+                        mclf = MLPClassifier(
+                            hidden_layer_sizes=(128, 32),
+                            activation="relu",
+                            alpha=0.05,
+                            batch_size=min(256, max(32, len(X) // 8)),
+                            learning_rate_init=1e-3,
+                            max_iter=60,
+                            early_stopping=True,
+                            validation_fraction=0.12,
+                            n_iter_no_change=6,
+                            random_state=self.random_state,
+                        )
+                        mclf.fit(X, yb)
+                        self.mlp_models[col] = mclf
             else:
-                reg = Ridge(alpha=self.ridge_alpha)
-                reg.fit(X, np.clip(y, lo, hi))
-                self.models[col] = reg
+                yc = np.clip(y, lo, hi)
+                if use_lin:
+                    reg = Ridge(alpha=self.ridge_alpha)
+                    reg.fit(X, yc)
+                    self.models[col] = reg
+                if use_mlp:
+                    mreg = MLPRegressor(
+                        hidden_layer_sizes=(128, 32),
+                        activation="relu",
+                        alpha=0.05,
+                        batch_size=min(256, max(32, len(X) // 8)),
+                        learning_rate_init=1e-3,
+                        max_iter=60,
+                        early_stopping=True,
+                        validation_fraction=0.12,
+                        n_iter_no_change=6,
+                        random_state=self.random_state,
+                    )
+                    mreg.fit(X, yc)
+                    self.mlp_models[col] = mreg
         return self
 
     def predict_dict(self, df: pd.DataFrame, emb: np.ndarray) -> dict[str, np.ndarray]:
         X = self._build_X(df, emb, fit=False)
         preds: dict[str, np.ndarray] = {}
         for col, kind, lo, hi in LLM_RAW_TARGETS:
-            m = self.models[col]
-            if kind == "clf":
-                if isinstance(m, float):
-                    p = np.full(len(df), m, dtype=np.float32)
+            lin_p: np.ndarray | None = None
+            mlp_p: np.ndarray | None = None
+
+            if col in self.models:
+                m = self.models[col]
+                if kind == "clf":
+                    lin_p = np.full(len(df), m, dtype=np.float32) if isinstance(m, float) else m.predict_proba(X)[:, 1].astype(np.float32)
                 else:
-                    p = m.predict_proba(X)[:, 1].astype(np.float32)
-                preds[col] = p
+                    lin_p = np.clip(m.predict(X), lo, hi).astype(np.float32)
+
+            if col in self.mlp_models:
+                mm = self.mlp_models[col]
+                if kind == "clf":
+                    mlp_p = np.full(len(df), mm, dtype=np.float32) if isinstance(mm, float) else mm.predict_proba(X)[:, 1].astype(np.float32)
+                else:
+                    mlp_p = np.clip(mm.predict(X), lo, hi).astype(np.float32)
+
+            if lin_p is not None and mlp_p is not None:
+                p = (0.5 * lin_p + 0.5 * mlp_p).astype(np.float32)
+            elif mlp_p is not None:
+                p = mlp_p
             else:
-                p = np.clip(m.predict(X), lo, hi).astype(np.float32)
-                preds[col] = p
+                p = lin_p if lin_p is not None else np.zeros(len(df), dtype=np.float32)
+            preds[col] = p
+
         preds["llm_impact_signed"] = (
             preds["llm_direction"]
             * preds["llm_materiality"]
@@ -162,6 +233,42 @@ class _SixHeadStudent:
         ).astype(np.float32)
         return preds
 
+    def export_json(self, output_path: str | Path) -> Path:
+        """Export exact scaler/vocab + linear/MLP weights as compact JSON for pure-math C# inference."""
+        import json
+
+        payload: dict[str, Any] = {
+            "student_kind": self.student_kind,
+            "num_cols": list(self.meta_enc.num_cols),
+            "scaler_mean": self.meta_enc.scaler.mean_.tolist() if self.meta_enc.num_cols else [],
+            "scaler_scale": self.meta_enc.scaler.scale_.tolist() if self.meta_enc.num_cols else [],
+            "src_cats": list(self.meta_enc.src_cats),
+            "disc_cats": list(self.meta_enc.disc_cats),
+            "heads": {},
+        }
+        for col, kind, lo, hi in LLM_RAW_TARGETS:
+            h: dict[str, Any] = {"kind": kind, "lo": lo, "hi": hi}
+            if col in self.models:
+                m = self.models[col]
+                if isinstance(m, float):
+                    h["linear_const"] = m
+                else:
+                    h["linear_coef"] = np.asarray(m.coef_, dtype=np.float32).ravel().tolist()
+                    h["linear_intercept"] = float(np.asarray(m.intercept_, dtype=np.float32).ravel()[0])
+            if col in self.mlp_models:
+                mm = self.mlp_models[col]
+                if isinstance(mm, float):
+                    h["mlp_const"] = mm
+                else:
+                    h["mlp_coefs"] = [np.asarray(w, dtype=np.float32).round(6).tolist() for w in mm.coefs_]
+                    h["mlp_intercepts"] = [np.asarray(b, dtype=np.float32).round(6).tolist() for b in mm.intercepts_]
+            payload["heads"][col] = h
+
+        out = Path(output_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+        return out
+
 
 def generate_causal_distilled_df(
     head_df: pd.DataFrame,
@@ -169,6 +276,7 @@ def generate_causal_distilled_df(
     label_end_col: str,
     train_cfg: TrainingConfig,
     teacher_pool_df: pd.DataFrame | None = None,
+    student_kind: str = "linear",
 ) -> tuple[pd.DataFrame, dict[str, dict[str, float]]]:
     """Produce a copy of `head_df` where all `llm_*` columns are strictly causal student OOF predictions.
 
@@ -221,7 +329,7 @@ def generate_causal_distilled_df(
             tr_b = np.concatenate(blocks[:b_i]) if b_i > 0 else blocks[0]
             if len(tr_b) < 50:
                 continue
-            st = _SixHeadStudent().fit(work.iloc[tr_b], head_emb[tr_b])
+            st = _SixHeadStudent(student_kind=student_kind).fit(work.iloc[tr_b], head_emb[tr_b])
             pr = st.predict_dict(work.iloc[val_b], head_emb[val_b])
             for c in LLM_ALL_COLS:
                 distilled_cols[c][val_b] = pr[c]
@@ -232,11 +340,11 @@ def generate_causal_distilled_df(
             p_mask = (pool["_ts"] <= fold.train_end_ts).to_numpy()
             p_idx = np.flatnonzero(p_mask)
             if len(p_idx) >= 200:
-                student = _SixHeadStudent().fit(pool.iloc[p_idx], pool_emb[p_idx])
+                student = _SixHeadStudent(student_kind=student_kind).fit(pool.iloc[p_idx], pool_emb[p_idx])
             else:
-                student = _SixHeadStudent().fit(work.iloc[fold.train_idx], head_emb[fold.train_idx])
+                student = _SixHeadStudent(student_kind=student_kind).fit(work.iloc[fold.train_idx], head_emb[fold.train_idx])
         else:
-            student = _SixHeadStudent().fit(work.iloc[fold.train_idx], head_emb[fold.train_idx])
+            student = _SixHeadStudent(student_kind=student_kind).fit(work.iloc[fold.train_idx], head_emb[fold.train_idx])
 
         oos_idx = np.concatenate([fold.calib_idx, fold.test_idx])
         pr_oos = student.predict_dict(work.iloc[oos_idx], head_emb[oos_idx])
