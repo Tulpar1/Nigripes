@@ -405,3 +405,126 @@ def label_multi_horizon(
     result["realized_alpha_mid"] = rec_df["realized_alpha_mid"].astype(np.float32)
 
     return result
+
+
+def attach_multiday_swing_labels(
+    labeled_df: pd.DataFrame,
+    ohlcv_df: pd.DataFrame,
+    swing_days: int = 5,
+    swing_tp_pct: float = 0.030,
+    swing_alpha_min: float = 0.015,
+    crash_mae_pct: float = 0.030,
+    crash_ret_pct: float = 0.025,
+    crash_alpha_pct: float = 0.025,
+    benchmark_ticker: str = "XU100",
+    tz_name: str = "Europe/Istanbul",
+) -> pd.DataFrame:
+    """Attach 5-trading-day Swing Alpha (`y_swing_5d`) and Crash/Risk Veto (`y_crash_5d`) labels.
+
+    Aligns Nigripes targets with Kaplan's multi-day swing holding horizon (1-6 trading days)
+    and populates `label_end_ts_5d` so Walk-Forward purging prevents any multi-day look-ahead.
+    """
+    out = labeled_df.copy()
+    if len(out) == 0 or len(ohlcv_df) == 0:
+        out["y_swing_5d"] = pd.Series(dtype="int8")
+        out["y_crash_5d"] = pd.Series(dtype="int8")
+        out["label_end_ts_5d"] = pd.Series(pd.DatetimeIndex([], tz="UTC").as_unit("ns"), dtype="datetime64[ns, UTC]")
+        out["realized_ret_5d"] = pd.Series(dtype="float32")
+        out["realized_alpha_5d"] = pd.Series(dtype="float32")
+        return out
+
+    work_ohlcv = ohlcv_df.copy()
+    work_ohlcv["timestamp"] = _ensure_utc_ns(work_ohlcv["timestamp"])
+    work_ohlcv = work_ohlcv.sort_values(["ticker", "timestamp"], kind="mergesort")
+    local_ts = pd.DatetimeIndex(work_ohlcv["timestamp"]).tz_convert(tz_name)
+    work_ohlcv["_local_date"] = local_ts.date
+    work_ohlcv["_ts_ns"] = pd.DatetimeIndex(work_ohlcv["timestamp"]).asi8
+
+    # Aggregate 5m OHLCV to daily (high, low, close, last_ts_ns) per ticker
+    daily = (
+        work_ohlcv.groupby(["ticker", "_local_date"], sort=True, as_index=False)
+        .agg(
+            day_high=("high", "max"),
+            day_low=("low", "min"),
+            day_close=("close", "last"),
+            day_end_ns=("_ts_ns", "max"),
+        )
+    )
+
+    bench_daily = daily.loc[daily["ticker"] == benchmark_ticker].set_index("_local_date")["day_close"].to_dict()
+    ticker_daily: dict[str, tuple[list[date], np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+    for tk, grp in daily.groupby("ticker", sort=False):
+        ticker_daily[str(tk)] = (
+            list(grp["_local_date"]),
+            grp["day_high"].to_numpy(dtype=np.float64),
+            grp["day_low"].to_numpy(dtype=np.float64),
+            grp["day_close"].to_numpy(dtype=np.float64),
+            grp["day_end_ns"].to_numpy(dtype=np.int64),
+        )
+
+    entry_ts_idx = pd.DatetimeIndex(_ensure_utc_ns(out["entry_ts"]))
+    entry_dates = entry_ts_idx.tz_convert(tz_name).date
+    entry_ns_arr = entry_ts_idx.asi8
+    tickers = out["ticker"].astype(str).tolist()
+    entry_prices = pd.to_numeric(out["entry_price"], errors="coerce").to_numpy(dtype=np.float64)
+    bench_entries = pd.to_numeric(out["bench_entry_price"], errors="coerce").to_numpy(dtype=np.float64)
+
+    n = len(out)
+    y_swing = np.zeros(n, dtype=np.int8)
+    y_crash = np.zeros(n, dtype=np.int8)
+    end_ns = np.array(entry_ns_arr, dtype=np.int64)
+    ret_5d = np.full(n, np.nan, dtype=np.float32)
+    alpha_5d = np.full(n, np.nan, dtype=np.float32)
+
+    import bisect
+
+    for i in range(n):
+        ep = entry_prices[i]
+        bep = bench_entries[i]
+        if not (np.isfinite(ep) and ep > 0.0 and np.isfinite(bep) and bep > 0.0):
+            continue
+        td = ticker_daily.get(tickers[i])
+        if td is None:
+            continue
+        dates_list, highs, lows, closes, end_ts_arr = td
+        start_pos = bisect.bisect_left(dates_list, entry_dates[i])
+        if start_pos >= len(dates_list):
+            continue
+        end_pos = min(len(dates_list) - 1, start_pos + max(1, int(swing_days)) - 1)
+
+        max_high = float(np.nanmax(highs[start_pos : end_pos + 1]))
+        min_low = float(np.nanmin(lows[start_pos : end_pos + 1]))
+        final_close = float(closes[end_pos])
+        final_date = dates_list[end_pos]
+        b_close = float(bench_daily.get(final_date, bep))
+
+        mfe = (max_high - ep) / ep
+        mae = (min_low - ep) / ep
+        r5 = (final_close - ep) / ep
+        b5 = (b_close - bep) / bep
+        a5 = r5 - b5
+
+        ret_5d[i] = np.float32(r5)
+        alpha_5d[i] = np.float32(a5)
+        end_ns[i] = int(end_ts_arr[end_pos])
+
+        # Binary crash risk target: 1 = crash/downside tail, 0 = safe
+        if (mae <= -float(crash_mae_pct)) or (r5 <= -float(crash_ret_pct)) or (a5 <= -float(crash_alpha_pct)):
+            y_crash[i] = 1
+        else:
+            y_crash[i] = 0
+
+        # 5D Swing Alpha target: 1 = strong multi-day swing winner, -1 = stopped/lagged, 0 = neutral
+        if (mfe >= float(swing_tp_pct)) and (a5 >= float(swing_alpha_min)) and (mae > -float(crash_mae_pct)):
+            y_swing[i] = 1
+        elif (mae <= -float(crash_mae_pct)) or (a5 <= -float(crash_alpha_pct)):
+            y_swing[i] = -1
+        else:
+            y_swing[i] = 0
+
+    out["y_swing_5d"] = y_swing
+    out["y_crash_5d"] = y_crash
+    out["label_end_ts_5d"] = pd.to_datetime(end_ns, unit="ns", utc=True).as_unit("ns")
+    out["realized_ret_5d"] = ret_5d
+    out["realized_alpha_5d"] = alpha_5d
+    return out

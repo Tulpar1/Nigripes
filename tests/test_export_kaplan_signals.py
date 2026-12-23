@@ -61,3 +61,34 @@ def test_build_kaplan_oof_signals_causal_and_playbook_parity() -> None:
     assert out_intra.loc[20, "playbook_code"] == 2
     assert out_intra.loc[21, "playbook_code"] == 4
     assert out_intra.loc[23, "playbook_code"] == 4
+
+
+def test_attach_multiday_swing_labels() -> None:
+    m03 = importlib.import_module("pipeline.03_labeling")
+
+    days = pd.date_range("2026-01-05 07:05:00", periods=7, freq="B", tz="UTC")
+    rows = []
+    # THYAO rallies +6% over 5 days while XU100 is flat -> y_swing_5d=1, y_crash_5d=0
+    # GARAN drops -5% over 5 days while XU100 is flat -> y_swing_5d=-1, y_crash_5d=1
+    for i, d in enumerate(days):
+        rows.append({"ticker": "XU100", "timestamp": d, "open": 100.0, "high": 100.5, "low": 99.5, "close": 100.0})
+        rows.append({"ticker": "THYAO", "timestamp": d, "open": 100.0 + i, "high": 101.0 + i, "low": 99.5 + i, "close": 101.0 + i})
+        rows.append({"ticker": "GARAN", "timestamp": d, "open": 100.0 - i, "high": 100.2 - i, "low": 99.0 - i, "close": 99.0 - i})
+    ohlcv = pd.DataFrame(rows)
+
+    labeled = pd.DataFrame(
+        {
+            "ticker": ["THYAO", "GARAN"],
+            "entry_ts": [days[0], days[0]],
+            "entry_price": [100.0, 100.0],
+            "bench_entry_price": [100.0, 100.0],
+        }
+    )
+
+    res = m03.attach_multiday_swing_labels(labeled, ohlcv, swing_days=5)
+    assert int(res.loc[0, "y_swing_5d"]) == 1
+    assert int(res.loc[0, "y_crash_5d"]) == 0
+    assert int(res.loc[1, "y_swing_5d"]) == -1
+    assert int(res.loc[1, "y_crash_5d"]) == 1
+    assert res.loc[0, "label_end_ts_5d"] > res.loc[0, "entry_ts"]
+

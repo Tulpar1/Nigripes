@@ -368,6 +368,175 @@ def export_production_artifacts(
     return manifest
 
 
+def export_upgraded_kaplan_signals_v2(
+    overnight_labeled: pd.DataFrame,
+    intraday_labeled: pd.DataFrame,
+    ohlcv_df: pd.DataFrame,
+    cfg: PipelineConfig,
+    output_dir: str | Path,
+    min_warmup_rows: int = 20,
+) -> dict[str, Any]:
+    """Train & export upgraded v2 Kaplan OOF signals with 5D Crash Risk (`y_crash_5d`),
+    5D Swing Alpha (`y_swing_5d`), split deterministic KAP shock vs statistical veto,
+    and relaxed `tech >= p50` positive gate (fixing the `tech >= p95` bottleneck).
+    """
+    m03 = importlib.import_module("pipeline.03_labeling")
+    m04 = importlib.import_module("pipeline.04_train_wf")
+
+    out_root = Path(output_dir)
+    out_root.mkdir(parents=True, exist_ok=True)
+    base_train_cfg = cfg.training.model_copy(update={"use_neural_text_stacker": False})
+
+    ov_5d = m03.attach_multiday_swing_labels(
+        overnight_labeled, ohlcv_df, benchmark_ticker=cfg.data.benchmark_ticker, tz_name=cfg.data.timezone_default
+    )
+    in_5d = m03.attach_multiday_swing_labels(
+        _drop_llm_columns(intraday_labeled),
+        ohlcv_df,
+        benchmark_ticker=cfg.data.benchmark_ticker,
+        tz_name=cfg.data.timezone_default,
+    )
+
+    frames: list[pd.DataFrame] = []
+    summary: dict[str, Any] = {}
+
+    for head_name, df_in, catalysts_only in (
+        ("overnight_mid", ov_5d, False),
+        ("intraday_mid", in_5d, True),
+    ):
+        if len(df_in) == 0:
+            continue
+        t_cfg = base_train_cfg.model_copy(update={"train_on_catalysts_only": catalysts_only})
+
+        print(f"\n[v2] Training base [{head_name}] (rows={len(df_in):,})...")
+        wf_base = m04.train_ablation_suite(
+            df=df_in, target_col="y_mid", label_end_col="label_end_ts_mid", cfg=t_cfg,
+            variants=("tech_only", "full_hybrid"),
+        )
+        base_sig = build_kaplan_oof_signals_df(
+            head_name=head_name,
+            hybrid_oof=wf_base["full_hybrid"].oof_df,
+            tech_oof=wf_base["tech_only"].oof_df,
+            min_warmup_rows=min_warmup_rows,
+            tz_name=cfg.data.timezone_default,
+        )
+
+        # Attach 5D Crash Risk head (p_crash_5d) and 5D Swing Alpha head (p_swing_5d)
+        print(f"[v2] Training 5D Crash Risk head [{head_name}_crash_5d]...")
+        wf_crash = m04.train_ablation_suite(
+            df=df_in, target_col="y_crash_5d", label_end_col="label_end_ts_5d",
+            cfg=t_cfg.model_copy(update={"binary_up_target": True}),
+            variants=("full_hybrid",),
+        )
+        print(f"[v2] Training 5D Swing Alpha head [{head_name}_swing_5d]...")
+        wf_swing = m04.train_ablation_suite(
+            df=df_in, target_col="y_swing_5d", label_end_col="label_end_ts_5d",
+            cfg=t_cfg.model_copy(update={"binary_up_target": True}),
+            variants=("full_hybrid",),
+        )
+
+        # Merge p_crash_5d and p_swing_5d by (ticker, entry_ts_utc)
+        for col_out, oof_src, y_col_out in (
+            ("p_crash_5d", wf_crash["full_hybrid"].oof_df, "y_crash_5d"),
+            ("p_swing_5d", wf_swing["full_hybrid"].oof_df, "y_swing_5d"),
+        ):
+            if len(oof_src) > 0:
+                sub = oof_src[["ticker", "entry_ts", "p_up", "y_true"]].copy()
+                sub["entry_ts_utc"] = pd.to_datetime(sub["entry_ts"], utc=True).dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                sub = sub.drop_duplicates(subset=["ticker", "entry_ts_utc"], keep="last")
+                sub = sub.rename(columns={"p_up": col_out, "y_true": y_col_out})[["ticker", "entry_ts_utc", col_out, y_col_out]]
+                base_sig = base_sig.merge(sub, on=["ticker", "entry_ts_utc"], how="left")
+            else:
+                base_sig[col_out] = np.nan
+                base_sig[y_col_out] = np.nan
+
+        # Compute v2 strictly causal playbook_code_v2:
+        # - Deterministic KAP Shock (is_kap_shock=1) -> Code 5 (overnight) / Code 4 (intraday)
+        # - Crash 5D Top 10% OR Bottom 5% p_up -> Code 5 (overnight) / Code 4 (intraday)
+        # - Positive Overnight (Code 1): (p_up >= q95 OR p_swing_5d >= q95) AND tech_p_up >= q50 AND Green XU100
+        # - Positive Intraday  (Code 2): (p_up >= q90 OR p_swing_5d >= q90) AND tech_p_up >= q50 AND Green XU100 AND ret_5d < 0.08
+        base_sig = base_sig.sort_values("entry_ts_utc", kind="mergesort").reset_index(drop=True)
+        hyb_s = pd.to_numeric(base_sig["p_up"], errors="coerce")
+        tech_s = pd.to_numeric(base_sig["tech_p_up"], errors="coerce")
+        crash_s = pd.to_numeric(base_sig["p_crash_5d"], errors="coerce")
+        swing_s = pd.to_numeric(base_sig["p_swing_5d"], errors="coerce")
+
+        q_h05 = hyb_s.expanding(min_warmup_rows).quantile(0.05).shift(1)
+        q_h90 = hyb_s.expanding(min_warmup_rows).quantile(0.90).shift(1)
+        q_h95 = hyb_s.expanding(min_warmup_rows).quantile(0.95).shift(1)
+        q_t50 = tech_s.expanding(min_warmup_rows).quantile(0.50).shift(1)
+        q_c90 = crash_s.expanding(min_warmup_rows).quantile(0.90).shift(1)
+        q_s90 = swing_s.expanding(min_warmup_rows).quantile(0.90).shift(1)
+        q_s95 = swing_s.expanding(min_warmup_rows).quantile(0.95).shift(1)
+
+        is_intra = "intraday" in head_name.lower()
+        codes_v2: list[int] = []
+        shocks: list[int] = []
+        reasons_v2: list[str] = []
+
+        for i, r in enumerate(base_sig.itertuples(index=False)):
+            kap_shock = (float(r.kap_signal_score) <= -0.8) or (float(r.kap_bedelli_pct) > 0.0)
+            shocks.append(1 if kap_shock else 0)
+            h_up = float(r.p_up)
+            t_up = float(r.tech_p_up) if pd.notna(r.tech_p_up) else np.nan
+            c5 = float(r.p_crash_5d) if pd.notna(r.p_crash_5d) else np.nan
+            s5 = float(r.p_swing_5d) if pd.notna(r.p_swing_5d) else np.nan
+            green = (float(r.bench_ret_1d) >= 0.0) and (float(r.bench_ret_1h) >= 0.0)
+            tech_ok = np.isnan(t_up) or np.isnan(q_t50.iat[i]) or (t_up >= float(q_t50.iat[i]))
+
+            crash_veto = (not np.isnan(c5)) and pd.notna(q_c90.iat[i]) and (c5 >= float(q_c90.iat[i]))
+            bot5_veto = pd.notna(q_h05.iat[i]) and (h_up <= float(q_h05.iat[i]))
+
+            if kap_shock or crash_veto or bot5_veto:
+                code = 4 if is_intra else 5
+                why = "KAP_SHOCK" if kap_shock else (f"CRASH5D={c5:.3f}" if crash_veto else f"BOT5={h_up:.3f}")
+                codes_v2.append(code)
+                reasons_v2.append(f"V2_VETO({why})")
+            elif (
+                (not is_intra)
+                and green
+                and tech_ok
+                and (
+                    (pd.notna(q_h95.iat[i]) and h_up >= float(q_h95.iat[i]))
+                    or ((not np.isnan(s5)) and pd.notna(q_s95.iat[i]) and s5 >= float(q_s95.iat[i]))
+                )
+            ):
+                codes_v2.append(1)
+                reasons_v2.append(f"V2_SNIPER(hyb={h_up:.3f},sw5={s5:.3f})")
+            elif (
+                is_intra
+                and green
+                and tech_ok
+                and (float(r.ret_5d) < 0.08)
+                and (
+                    (pd.notna(q_h90.iat[i]) and h_up >= float(q_h90.iat[i]))
+                    or ((not np.isnan(s5)) and pd.notna(q_s90.iat[i]) and s5 >= float(q_s90.iat[i]))
+                )
+            ):
+                codes_v2.append(2)
+                reasons_v2.append(f"V2_INTRA_BOOST(hyb={h_up:.3f},sw5={s5:.3f})")
+            else:
+                codes_v2.append(3)
+                reasons_v2.append("NEUTRAL")
+
+        base_sig["is_kap_shock"] = shocks
+        base_sig["playbook_code_v2"] = codes_v2
+        base_sig["reason_v2"] = reasons_v2
+        frames.append(base_sig)
+        summary[head_name] = {
+            "rows": int(len(base_sig)),
+            "code_v2_counts": base_sig["playbook_code_v2"].value_counts().to_dict(),
+        }
+
+    out_csv = out_root / "kaplan_news_signals_v2.csv"
+    full_v2 = pd.concat(frames, ignore_index=True).sort_values(["entry_ts_utc", "ticker", "head"], kind="mergesort") if frames else pd.DataFrame()
+    full_v2.to_csv(out_csv, index=False, encoding="utf-8")
+    summary["csv_path"] = str(out_csv)
+    summary["total_rows"] = int(len(full_v2))
+    print(f"\n[v2] Exported {len(full_v2):,} rows -> {out_csv}")
+    return summary
+
+
 def export_bge_m3_int8_onnx(
     output_dir: str | Path,
     model_name: str = "BAAI/bge-m3",
