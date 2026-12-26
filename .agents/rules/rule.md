@@ -36,3 +36,10 @@ GPU Seçimi ve FP16 (Mixed Precision): Ücretsiz katmanda T4 GPU seç ve PyTorch
 num_workers=2 ve pin_memory=True: PyTorch DataLoader tanımlarken bu iki parametreyi ekle. Colab'da genelde 2 CPU çekirdeği verilir; num_workers=2 veriyi CPU'da hazırlayıp pin_memory=True ile GPU'ya bekleme yapmadan aktarır.
 
 Modüler Yapı (Notebook Spagettisinden Kaçın): Tek bir dev .ipynb dosyası yerine Drive içinde src/ klasörü aç (dataset.py, model.py, train.py). Notebook içinde sadece %load_ext autoreload ve %autoreload 2 sihirli komutlarını kullanarak Python dosyalarını çağır. Bu sayede kodu VS Code'da veya yerel ortamda temizce yazıp Drive'a atabilir, Colab'da sadece çalıştırma ve görselleştirme yapabilirsin.
+
+Colab Kuralları ekliyorum:
+
+-Uygun çalışma zamanlarını seç. (gereksiz işlem birimi kullanımını önle.)
+-Bir günde 15 işlem birimini geçme. (yanlzıca benden izin alarak kullanabilirsin)
+-Hiç bir zaman gereğinden fazla RAM-GPU kaynağı kullanma. (Hız-Kredi dengesini gözet)
+-Eğer BELİRLENEN EĞİTİM HEDEFİNE ULAŞTIYSAN ve 10-15 dakika boyunca benim tarafımdan bir girdi yoksa colab bağlantısını kes.
